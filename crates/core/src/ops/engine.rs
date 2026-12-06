@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use super::config::{StoreConfig, UserConfig};
 use super::resolve::{Location, Resolution, named, resolve};
-use super::types::{Meta, StoreInfo, SweepRequest, Warning, WarningCode};
+use super::types::{Meta, StoreInfo, Warning, WarningCode};
 use super::{OpsError, Result, sweep};
 use crate::credentials::Host;
 use crate::index::{Index, IndexError};
@@ -397,15 +397,15 @@ impl Engine {
         })
     }
 
-    /// The Store a sweep is about, opened without creating anything.
+    /// The Store a sweep or upgrade is about (a named one, else the repository's), opened
+    /// without creating anything.
     pub(super) async fn existing_store(
         &self,
-        request: &SweepRequest,
+        repo_path: Option<String>,
+        name: Option<String>,
     ) -> Result<(String, Arc<dyn Store>)> {
         let config_path = self.settings.config_path.clone();
         let cwd = self.settings.cwd.clone();
-        let repo_path = request.repo_path.clone();
-        let name = request.store.clone();
         let location = tokio::task::spawn_blocking(move || {
             let config = UserConfig::load(config_path.as_deref())?;
             match name {

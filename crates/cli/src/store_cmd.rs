@@ -1,4 +1,4 @@
-//! `annals store add | list | check | sweep`.
+//! `annals store add | list | check | sweep | upgrade`.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,10 @@ use std::sync::Arc;
 use annals_core::credentials::{
     CredentialsConfig, EnvCredentials, FieldLabels, Helper, Host, SecretSource, wrangler_accounts,
 };
-use annals_core::ops::{StoreConfig, SweepRequest, SweepResponse, UserConfig};
+use annals_core::ops::{
+    StoreConfig, SweepRequest, SweepResponse, UpgradeRequest, UpgradeResponse, UpgradeStatus,
+    UserConfig,
+};
 use annals_core::store::{
     Addressing, MARKER, ObjectBackend, Preset, PresetInput, ProjectId, S3Location, Store as _,
     StoreId, folder_of, open_s3,
@@ -53,6 +56,16 @@ pub enum StoreCommand {
         /// Only report what would be deleted
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Show a Store's layout version and bring it up to this annals's
+    ///
+    /// Only layout 1 exists, so for now this reports the version and changes nothing. A Store
+    /// with a newer layout can only be read, until annals is upgraded. Layouts change only
+    /// through this command.
+    Upgrade {
+        /// A Store of the User Config, instead of the repository's
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
     },
 }
 
@@ -213,6 +226,41 @@ pub async fn run(global: &Global, command: StoreCommand) -> anyhow::Result<()> {
         StoreCommand::List { json } => list(json),
         StoreCommand::Check { name, json } => check(name.as_deref(), json).await,
         StoreCommand::Sweep { store, dry_run } => sweep(global, store, dry_run).await,
+        StoreCommand::Upgrade { store } => upgrade(global, store).await,
+    }
+}
+
+async fn upgrade(global: &Global, store: Option<String>) -> anyhow::Result<()> {
+    let request = UpgradeRequest {
+        repo_path: None,
+        store,
+    };
+    let upgraded = global.engine()?.upgrade_store(request).await?;
+    if as_json(global.json) {
+        println!("{}", serde_json::to_string_pretty(&upgraded)?);
+    } else {
+        println!("{}", upgrade_message(&upgraded));
+    }
+    // A Store only a newer annals can use is a failure for scripts, not a report.
+    if upgraded.status == UpgradeStatus::NewerLayout {
+        bail!("this annals cannot upgrade the Store: upgrade annals instead");
+    }
+    Ok(())
+}
+
+fn upgrade_message(upgraded: &UpgradeResponse) -> String {
+    let url = &upgraded.store.url;
+    let found = upgraded.layout_version;
+    match upgraded.status {
+        UpgradeStatus::Current => {
+            format!(
+                "Store {url} has layout version {found}, the newest this annals knows. Nothing to upgrade."
+            )
+        }
+        UpgradeStatus::NewerLayout => format!(
+            "Store {url} has layout version {found}, but this annals only knows up to {}. It is read-only here: upgrade annals.",
+            upgraded.supported_layout_version
+        ),
     }
 }
 
@@ -1048,6 +1096,26 @@ mod tests {
 
         let fresh = edit_config("", "new", &config, &[], false).unwrap();
         assert!(fresh.starts_with("[stores.new]"), "{fresh}");
+    }
+
+    #[test]
+    fn the_upgrade_message_says_what_to_do() {
+        let report = |status, layout_version| UpgradeResponse {
+            store: annals_core::ops::StoreInfo {
+                id: "id".to_owned(),
+                url: "file:///store".to_owned(),
+            },
+            layout_version,
+            supported_layout_version: 1,
+            status,
+        };
+        let current = upgrade_message(&report(UpgradeStatus::Current, 1));
+        assert!(current.contains("layout version 1") && current.contains("Nothing to upgrade"));
+        let newer = upgrade_message(&report(UpgradeStatus::NewerLayout, 2));
+        assert!(
+            newer.contains("version 2") && newer.contains("upgrade annals"),
+            "{newer}"
+        );
     }
 
     #[test]

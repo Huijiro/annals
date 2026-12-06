@@ -16,6 +16,7 @@ mod setup;
 mod staleness;
 mod sweep;
 mod types;
+mod upgrade;
 mod writes;
 
 pub use brief::BRIEF_LIMIT;

@@ -512,6 +512,39 @@ fn the_index_can_be_inspected_and_rebuilt() {
 }
 
 #[test]
+fn store_upgrade_reports_the_layout_and_fails_on_a_newer_one() {
+    let world = World::new();
+    world.run(&["journal", WORD]).json();
+    let marker = world.repo().join(".annals/annals.json");
+    let before = std::fs::read_to_string(&marker).unwrap();
+
+    let ran = world.run(&["store", "upgrade"]);
+    assert_eq!(ran.0.status.code(), Some(0), "{}", ran.stderr());
+    let current: Value = serde_json::from_str(&ran.stdout()).unwrap();
+    assert_eq!(current["status"], "current");
+    assert_eq!(current["layout_version"], 1);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), before);
+
+    let mut found: Value = serde_json::from_str(&before).unwrap();
+    found["layout_version"] = Value::from(2);
+    std::fs::write(&marker, found.to_string()).unwrap();
+    let newer = world.run(&["store", "upgrade", "--json"]);
+    assert_eq!(newer.0.status.code(), Some(1), "{}", newer.stderr());
+    let report: Value = serde_json::from_str(&newer.stdout()).unwrap();
+    assert_eq!(report["status"], "newer_layout");
+    assert!(
+        newer.stderr().contains("upgrade annals"),
+        "{}",
+        newer.stderr()
+    );
+
+    let unknown = world
+        .run(&["store", "upgrade", "--store", "nowhere"])
+        .fails(1);
+    assert!(unknown.contains("nowhere"), "{unknown}");
+}
+
+#[test]
 fn erasing_needs_yes_without_a_terminal_and_a_sweep_can_just_look() {
     let world = World::new();
     let entry = world.run(&["journal", WORD]).json();

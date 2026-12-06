@@ -1,6 +1,6 @@
 # CLI reference
 
-`annals <command> --help` is the full reference for flags; this page says what each command is for. It was checked against the `--help` of the built binary for 0.1.0.
+`annals <command> --help` is the full reference for flags; this page says what each command is for. Terms in capitals are defined in the [vocabulary](../../CONTEXT.md). It was checked against the `--help` of the built binary for 0.1.0.
 
 ## Output
 
@@ -44,13 +44,13 @@ These open `$EDITOR` unless given the text another way.
 | `annals repin SLUG` | Records that a Document still holds for the files it references, as a new Revision with an unchanged body. Not for Journal Entries. |
 | `annals remove SLUG --reason TEXT` | Hides a Doc, a proposed ADR or a whole Journal, reversibly. |
 | `annals restore SLUG` | Brings a removed Document back, by id or by the `kind/slug` it had. `--slug NEW` when its Slug has been taken since. |
-| `annals erase SLUG --revision R` | **Destroys** one Revision's or Journal Entry's content, for good. Asks first in a terminal; elsewhere it needs `--yes`. `--reason TEXT`. See [history and erasure](history-and-erasure.md). It exists only in the CLI, never as an MCP tool. |
+| `annals erase SLUG --revision R` | **Destroys** one Revision's or Journal Entry's content, for good. `R` is the Revision id `annals history` lists. Asks first in a terminal; elsewhere it needs `--yes`. `--reason TEXT`. See [history and erasure](history-and-erasure.md). It exists only in the CLI, never as an MCP tool. |
 
 ## Stores
 
 | Command | What it does |
 |---|---|
-| `annals store add [NAME]` | Sets up a Store, checks it and adds it to the User Config. See [Stores and credentials](stores-and-credentials.md). |
+| `annals store add [NAME]` | Sets up a Store, checks it and adds it to the User Config. Without `--project` or `--default` no Project uses it until `annals move --to NAME`. See [Stores and credentials](stores-and-credentials.md). |
 | `annals store list` | The Stores and Project mappings in the User Config. |
 | `annals store check [NAME]` | Fetches credentials and probes one Store, or all of them. |
 | `annals store sweep [--store NAME] [--dry-run]` | Deletes what no Change Log needs, from every Project of a Store: Revisions that were never committed and are over 24 hours old, leftover staging files, and all but the latest three Checkpoints. It also runs by itself, at most once a day per Store. |

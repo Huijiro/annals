@@ -1,9 +1,11 @@
 # Moving and importing
 
+Terms in capitals (Project, Store, Change Log, Checkpoint, Index, Slug) are defined in the [vocabulary](../../CONTEXT.md).
+
 ## Moving a Project to another Store
 
 ```sh
-annals store add shared --preset aws --bucket … --region …   # without --project: just add it
+annals store add shared --preset aws --bucket … --region …   # without --project or --default: just add it
 annals move --to shared
 annals move --to shared --remove-source                       # also delete the old copy
 ```
@@ -14,7 +16,7 @@ annals move --to shared --remove-source                       # also delete the 
 - **Safe to interrupt and to re-run.** The order is copy and verify, handover, `--remove-source`, Index, User Config, and each step is skipped when already done, so the same command finishes whatever was interrupted. A re-run after the handover only verifies and never writes to the target, so an erasure made in the new Store since is not undone.
 - **Erased Revisions are never copied.**
 - **`--remove-source`** deletes the old Store's Revisions (orphans too), Checkpoints, Current View and staging files for the Project. It keeps the Store marker and the whole Change Log, `moved` included, so that a machine still pointed at the old Store can read the history and is told where the Project went. Bodies and search there answer with that message.
-- Without `--remove-source` the old copy stays, and **later erasures in the new Store do not reach it**. Map the Project back to the old Store in the User Config and run `annals move --to <new> --remove-source` to finish.
+- Without `--remove-source` the old copy stays, and **later erasures in the new Store do not reach it**. Map the Project back to the old Store in the User Config (for the In-repo Store, which has no name, delete the Project's entry under `[projects]` and `default_store`) and run `annals move --to <new> --remove-source` to finish.
 - A Project cannot move back into a Store it has left, because that Store's log now ends with `moved`.
 - Moved Projects are still swept in the old Store.
 
@@ -22,7 +24,7 @@ Other machines that have not updated their User Config stop at the `moved` entry
 
 ### Older annals versions and shared Stores
 
-A binary that meets a Change Log entry it does not understand stops syncing at that entry and says to upgrade annals; it never skips it (ADR 0009). Three kinds of entry are new and halt **older** binaries:
+A binary that meets a Change Log entry it does not understand stops syncing at that entry and says to upgrade annals; it never skips it ([ADR 0009](../adr/0009-unknown-entries-halt-sync-newer-layouts-are-read-only.md)). Three kinds of entry are new and halt **older** binaries:
 
 - `moved` entries, from `annals move`;
 - Create entries with **aliases** (from `import` of numbered ADRs);

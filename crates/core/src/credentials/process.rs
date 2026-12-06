@@ -279,6 +279,7 @@ mod tests {
             home: home.to_owned(),
             cloudflare_api: String::new(),
             cache: CacheLocation::Off,
+            cached_only: false,
         }
     }
 

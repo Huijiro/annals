@@ -9,6 +9,8 @@ repository.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# Checks that an edited lefthook or pre-commit config still means what was intended.
+yaml_serde.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

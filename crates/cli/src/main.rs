@@ -2,10 +2,12 @@ mod context;
 mod credentials_cmd;
 mod editor;
 mod export;
+mod hook;
 mod index;
 mod output;
 mod read;
 mod serve;
+mod setup;
 mod store_cmd;
 mod write;
 
@@ -44,6 +46,11 @@ enum Command {
         #[command(subcommand)]
         command: store_cmd::StoreCommand,
     },
+    /// Set this repository up for mcp-docs, or bring it up to date
+    Setup(setup::Args),
+    /// Run a git hook, as the installed hooks do
+    #[command(hide = true)]
+    Hook(hook::Args),
     /// Print credentials as AWS `credential_process` JSON
     #[command(hide = true)]
     Credentials {
@@ -62,6 +69,8 @@ async fn main() -> ExitCode {
         Command::Export(args) => export::run(&global, args).await,
         Command::Index(command) => index::run(&global, command).await,
         Command::Store { command } => store_cmd::run(&global, command).await,
+        Command::Setup(args) => setup::run(&global, args).await,
+        Command::Hook(args) => hook::run(&global, args).await,
         Command::Credentials { command } => credentials_cmd::run(*command).await,
     };
     match done {

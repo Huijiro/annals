@@ -14,7 +14,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 6. Operations layer and MCP server (dogfood on this repo from here)
 - [x] 7. CLI
 - [x] 8. S3 backend and credentials
-- [ ] 9. Setup, skill and hooks (try on an Oz worktree)
+- [x] 9. Setup, skill and hooks (try on an Oz worktree)
 - [x] 10. Removal, Erasure and sweep
 - [ ] 11. `move` and `import`
 - [ ] 12. Release
@@ -41,16 +41,23 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-05: The Change Log operation is `erased` (`doc`, `rev`, optional `reason`), with the entry format still 1: an older binary halts at the unknown operation, and only there (ADR 0009). Checkpoints mark erased Revisions, so an older binary rejects such a Checkpoint, replays the log and halts too.
 - 2026-12-05: Reading an erased Revision is an answer, not an error: an empty body plus `erased` (entry, who, when, reason), so that an erased frozen ADR still gives its `current_revision`. Running `erase` again adds no entry and deletes again, which finishes an erasure that failed after its commit. Sweep also deletes an erased object that is still there once it is 24 hours old.
 - 2026-12-05: Sweep covers every Project of a Store, found by listing `projects/`. The automatic one runs when a process first opens a Store, at most daily per Store, noted by the modification time of `~/.cache/mcp-docs/sweep/<store-id>`. A Project whose log halts is not swept. Restoring by Slug now means the removed Document that had it, even when a live one has taken it.
+- 2026-12-06: Step 9, spec §17: Claude Code does **not** read `.agents/skills/` on its own. Project skills load only from `.claude/skills/` ([skills docs](https://code.claude.com/docs/en/skills)), so `setup` writes there too. It reads `AGENTS.md` only when there is no `CLAUDE.md` ([memory docs](https://code.claude.com/docs/en/memory)), so with both files and no `@AGENTS.md` in `CLAUDE.md`, the instruction line goes into both.
+- 2026-12-06: `setup` counts Claude Code as used when there is `.claude/`, `CLAUDE.md` or `.mcp.json`, or it is about to register the server. Without a terminal or `--yes`/`--hooks`, nothing optional is installed, and `--check` fails only for what the same flags would write, an installed hook or skill that is behind, or a `.new` skill still to merge.
+- 2026-12-06: A new Project Config takes the id the repository already keeps memory under, else the repository's name. An id is "taken" when a shared Store has memory under it from another remote.
+- 2026-12-06: pre-push `block` mode is `git config mcp-docs.prePush block`, or `[hooks] pre_push = "block"` in the User Config. Not the Project Config, which holds identity only (ADR 0004). The hook reads a local folder Store's marker only to find its Index.
+- 2026-12-06: Hooks run with cached credentials only (`Host::cached_only`; environment variables still count, since they ask nobody) and without the sweep. Shell hooks get a marked block at the top that hands git's input on. lefthook and pre-commit configs are edited as text and re-parsed with `yaml_serde` before writing. A shared global `core.hooksPath` outside the repository is never written to.
+- 2026-12-06: Step 9 added `yaml_serde` to `mcp-docs-git`, and `serde_json`'s `preserve_order` so that editing `.mcp.json` keeps the user's order.
 
 ## Follow-ups
 
 - Before claiming R2 support (step 12), test on a real account: prefix-scoped listing and marker access, `wrangler auth token` refreshing an expired login, account-owned tokens. Tigris and AWS are untested too.
 - The macOS and Windows keychain and process code is only compiled by CI. CI does not run the MinIO tests, and there is no Garage test (the negative probe path uses a fake).
-- The post-commit hook (step 9) needs a way to ask `StoreCredentials` for cached keys only.
 - `store add` creates the Store marker before probing, so an unsupported provider is left with a `mcp-docs.json`.
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
 - Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports; the user docs (step 12) must say so.
-- The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
+- A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
+- `setup` registers the MCP server for Claude Code only; Codex and Cursor have their own config files. Which skill folders tools other than Claude Code read is still unverified.
+- lefthook, pre-commit and husky installation is tested against their config files, not against the tools themselves.
 
 ## Open questions
 

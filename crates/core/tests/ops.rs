@@ -75,6 +75,7 @@ impl World {
             index: index(),
             sync_interval: Duration::ZERO,
             sweep_stamps: Some(self.home.path().join("sweep")),
+            skill_version: None,
         }
     }
 

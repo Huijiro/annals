@@ -43,6 +43,7 @@ impl World {
             // Nothing listens here; tests that use the API start their own.
             cloudflare_api: "http://127.0.0.1:9".to_owned(),
             cache: CacheLocation::Directory(dir.path().join("runtime")),
+            cached_only: false,
         };
         Self { dir, host }
     }
@@ -559,6 +560,57 @@ async fn wrangler_accounts_are_listed_only_when_logged_in() {
     assert_eq!(accounts[0].id, "a1");
     world.fake("wrangler", "echo '{\"loggedIn\":false}'; exit 1");
     assert_eq!(wrangler_accounts(&world.host).await, None);
+}
+
+/// A git hook must neither wait for a source nor let it prompt.
+#[tokio::test]
+async fn cached_only_credentials_never_ask_a_source() {
+    let world = World::new();
+    world.fake("give", &prints(&process_json()));
+    let table = r#"{ command = ["give"] }"#;
+    let mut hook = World {
+        host: world.host.clone(),
+        dir: world.dir,
+    };
+    hook.host.cached_only = true;
+
+    let empty = process(&hook, table, "d", store_id());
+    let error = empty.keys().await.unwrap_err();
+    assert!(error.problem.contains("holds no usable keys"), "{error}");
+    assert!(empty.refresh().await.is_err());
+    let unknown = StoreCredentials::new(
+        config(table),
+        scope(""),
+        "d",
+        None,
+        Arc::new(hook.host.clone()),
+    );
+    let error = unknown.keys().await.unwrap_err();
+    assert!(error.problem.contains("no store_id"), "{error}");
+    assert!(hook.calls("give").is_empty(), "{:?}", hook.calls("give"));
+
+    let mut asking = hook.host.clone();
+    asking.cached_only = false;
+    StoreCredentials::new(
+        config(table),
+        scope(""),
+        "d",
+        Some(store_id()),
+        Arc::new(asking),
+    )
+    .keys()
+    .await
+    .unwrap();
+    let cached = process(&hook, table, "d", store_id()).keys().await.unwrap();
+    assert_eq!(cached.secret_access_key, SECRET);
+    assert_eq!(hook.calls("give").len(), 1);
+
+    // Environment variables ask nobody anything.
+    hook.set("MY_ID", KEY_ID);
+    hook.set("MY_SECRET", SECRET);
+    let env = r#"{ env = { access_key_id = "MY_ID", secret_access_key = "MY_SECRET" } }"#;
+    let keys = process(&hook, env, "d", store_id()).keys().await.unwrap();
+    assert_eq!(keys.access_key_id, KEY_ID);
 }
 
 /// Each call stands for a new process opening the same Store.

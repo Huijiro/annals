@@ -4,11 +4,13 @@
 mod content;
 mod error;
 mod history;
+mod hooks;
 mod remote;
 mod repo;
 mod run;
 
 pub use content::{StatusEntry, StatusKind};
 pub use error::GitError;
+pub use hooks::{CommitSummary, Hook, HookInstall, HookManager, HookState};
 pub use remote::normalize_remote;
 pub use repo::{Identity, Repo};

@@ -103,6 +103,10 @@ impl StoreCredentials {
 
     async fn renew(&self, state: &mut State) -> Result<Keys, CredentialError> {
         state.held = None;
+        // Reading environment variables asks nobody anything.
+        if self.host.cached_only && self.shared() {
+            return Err(self.not_cached(state));
+        }
         let fetched_at = Timestamp::now();
         let keys = fetch(&self.host, &self.config, Some(&self.scope)).await?;
         let held = Held {
@@ -112,6 +116,23 @@ impl StoreCredentials {
         self.keep(state, &held).await;
         state.held = Some(held);
         Ok(keys)
+    }
+
+    fn not_cached(&self, state: &State) -> CredentialError {
+        let (problem, next) = match (state.store, &state.cache_problem) {
+            (None, _) => (
+                "the User Config records no store_id for this Store, so cached keys cannot be \
+                 found"
+                    .to_owned(),
+                "Add the Store with `mcp-docs store add`, which records it",
+            ),
+            (Some(_), Some(problem)) => (problem.clone(), "Run `mcp-docs brief` and retry"),
+            (Some(_), None) => (
+                "it holds no usable keys for this Store".to_owned(),
+                "Run `mcp-docs brief` to fetch them",
+            ),
+        };
+        CredentialError::new("the shared credential cache", problem, next)
     }
 
     async fn keep(&self, state: &mut State, held: &Held) {

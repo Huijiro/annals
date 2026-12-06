@@ -48,6 +48,21 @@ pub(super) fn resolve(
             .and_then(|url| normalize_remote(&url))
             .and_then(|remote| ProjectId::new(remote).ok()),
     };
+    let (project, store) = locate(config, &repo, named)?;
+    Ok(Resolution {
+        repo,
+        project,
+        store,
+    })
+}
+
+/// The Project and the Store that holds it, for a repository that names itself `named`, or
+/// not at all.
+pub(super) fn locate(
+    config: &UserConfig,
+    repo: &Repo,
+    named: Option<ProjectId>,
+) -> Result<(ProjectId, Location)> {
     let store_name = named
         .as_ref()
         .and_then(|id| config.projects.get(id.as_str()))
@@ -63,7 +78,7 @@ pub(super) fn resolve(
         None => None,
     };
     let shared = configured.filter(|(_, store)| !is_in_repo_url(&store.url));
-    let (project, store) = match shared {
+    Ok(match shared {
         // Only an In-repo Store may name its Project after a directory: in a shared Store that
         // could silently join two unrelated repositories.
         Some((name, store)) => {
@@ -89,11 +104,6 @@ pub(super) fn resolve(
             };
             (project, location)
         }
-    };
-    Ok(Resolution {
-        repo,
-        project,
-        store,
     })
 }
 
@@ -144,7 +154,7 @@ fn find_repo(cwd: &Path, roots: &[PathBuf], repo_path: Option<&str>) -> Result<R
     discover(cwd)
 }
 
-fn discover(path: &Path) -> Result<Repo> {
+pub(super) fn discover(path: &Path) -> Result<Repo> {
     Repo::discover(path).map_err(|error| match error {
         GitError::NotARepository { path } => OpsError::NotARepository { path },
         other => other.into(),
@@ -156,7 +166,7 @@ fn is_in_repo_url(url: &str) -> bool {
         .is_some_and(|path| path.trim_start_matches("./").trim_end_matches('/') == IN_REPO_DIR)
 }
 
-fn directory_name(main: &Path) -> Result<ProjectId> {
+pub(super) fn directory_name(main: &Path) -> Result<ProjectId> {
     let name = main
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

@@ -51,6 +51,9 @@ pub struct Settings {
     /// Where the time of each Store's last sweep is noted. Without it, Stores are only swept
     /// on request.
     pub sweep_stamps: Option<PathBuf>,
+    /// The version of the agent skill this binary installs, so that the Brief can say when
+    /// the installed one has fallen behind.
+    pub skill_version: Option<u32>,
 }
 
 impl Settings {
@@ -63,6 +66,7 @@ impl Settings {
             index,
             sync_interval: SYNC_INTERVAL,
             sweep_stamps: sweep::default_stamps(),
+            skill_version: None,
         }
     }
 }
@@ -81,8 +85,8 @@ struct Opened {
 }
 
 #[derive(Clone)]
-struct OpenedStore {
-    store: Arc<dyn Store>,
+pub(super) struct OpenedStore {
+    pub store: Arc<dyn Store>,
     folder: Option<PathBuf>,
     /// The User Config entry it was opened from; none for an In-repo Store.
     config: Option<StoreConfig>,
@@ -400,7 +404,7 @@ impl Engine {
     }
 
     /// With `create` unset, a Store that is not there is an error and nothing is written.
-    async fn open_at(
+    pub(super) async fn open_at(
         &self,
         url: &str,
         folder: Option<PathBuf>,
@@ -466,13 +470,13 @@ impl Engine {
 
 /// Where a Store is: its URL, with a relative folder resolved, and the User Config entry it
 /// comes from, if any.
-struct Place {
-    url: String,
-    folder: Option<PathBuf>,
-    config: Option<StoreConfig>,
+pub(super) struct Place {
+    pub url: String,
+    pub folder: Option<PathBuf>,
+    pub config: Option<StoreConfig>,
 }
 
-fn place(location: Location) -> Result<Place> {
+pub(super) fn place(location: Location) -> Result<Place> {
     Ok(match location {
         Location::InRepo { root } => Place {
             url: format!("file://{}", root.display()),

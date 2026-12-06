@@ -1,2 +1,14 @@
 //! All git access for mcp-docs goes through this crate, which runs the user's `git`
-//! command rather than a git library (ADR 0002).
+//! command rather than a git library (ADR 0002). Needs git 2.31 or later.
+
+mod content;
+mod error;
+mod history;
+mod remote;
+mod repo;
+mod run;
+
+pub use content::{StatusEntry, StatusKind};
+pub use error::GitError;
+pub use remote::normalize_remote;
+pub use repo::Repo;

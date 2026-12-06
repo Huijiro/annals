@@ -10,6 +10,10 @@ Working memory for coding agents (docs, ADRs, journals) that belongs to a reposi
 The place a project's memory lives. A Store on its own is always complete, and it keeps one Store ID for life, fixed when it is created. With no configuration, a Project's Store is the In-repo Store.
 _Avoid_: backend (say Store Backend), bucket (when meaning the abstraction), database
 
+**Credential Helper**:
+A built-in way for a Store to get its credentials from a tool the user already has (AWS profile, Cloudflare API token, 1Password, OS keychain), producing the same output as a credential command.
+_Avoid_: provider, plugin, auth method
+
 **Store Backend**:
 The mechanism a Store is kept in: an S3-compatible bucket or a local folder in v1, and later a git repo or the hosted Store.
 _Avoid_: driver, provider (that is the S3 vendor), adapter

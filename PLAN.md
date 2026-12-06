@@ -24,8 +24,7 @@ Temporary, per AGENTS.md. It moves into annals itself once the binary can hold i
 The release is **GitHub Releases only** (2026-12-06). Homebrew, npm, crates.io and the AUR wait for [#41](https://github.com/Huijiro/annals/issues/41). Everything is inert until a version tag is pushed: `release.yml` triggers only on tags like `v0.1.0`, `pr-run-mode = "skip"` keeps it off pull requests, and it needs no secrets beyond the automatic `GITHUB_TOKEN`.
 
 1. **Pre-release gates** (from Follow-ups). Decide for each whether it blocks 0.1.0 or is named as untested in the release notes.
-   - R2 on a real account: prefix-scoped listing and marker access, `wrangler auth token` refreshing an expired login, account-owned tokens. Until then, do not claim R2 support. Tigris and AWS are untested too.
-   - Run the built binaries on real macOS and Windows machines (CI only compiles them): `annals --version`, `store add` with a folder, a keychain helper, `serve` under an MCP client.
+   - Deferred by the owner on 2026-12-06, and named as untested in the release notes: R2 on a real account ([#42](https://github.com/Huijiro/annals/issues/42)) and running the binaries on real macOS and Windows machines ([#43](https://github.com/Huijiro/annals/issues/43)).
    - Try `setup` hooks with real lefthook, pre-commit and husky.
    - Read `docs/guide/` once as a stranger would; the pass, gopass, Bitwarden, Doppler and Infisical recipes are marked untested.
 2. **Merge** `v1-build` into `main`, push, and wait for CI to be green on all five targets.
@@ -78,8 +77,8 @@ Not part of 0.1.0: package managers ([#41](https://github.com/Huijiro/annals/iss
 
 ## Follow-ups
 
-- Before claiming R2 support (step 12), test on a real account: prefix-scoped listing and marker access, `wrangler auth token` refreshing an expired login, account-owned tokens. Tigris and AWS are untested too.
-- The macOS and Windows keychain and process code is only compiled by CI. CI does not run the MinIO tests, and there is no Garage test (the negative probe path uses a fake).
+- R2 is untested on a real account beyond the probes of #22: [#42](https://github.com/Huijiro/annals/issues/42). Tigris and AWS are untested too.
+- The macOS and Windows code is only compiled by CI ([#43](https://github.com/Huijiro/annals/issues/43)). CI does not run the MinIO tests, and there is no Garage test (the negative probe path uses a fake).
 - `store add` creates the Store marker before probing, so an unsupported provider is left with a `annals.json`.
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
 - Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports. Said in `docs/guide/history-and-erasure.md`.

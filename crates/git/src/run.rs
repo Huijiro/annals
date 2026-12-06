@@ -30,10 +30,14 @@ pub(crate) fn git(dir: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0");
+    clear_overrides(&mut command);
+    command
+}
+
+pub(crate) fn clear_overrides(command: &mut Command) {
     for name in INHERITED_OVERRIDES {
         command.env_remove(name);
     }
-    command
 }
 
 /// Runs git, leaving the exit status for the caller to judge.

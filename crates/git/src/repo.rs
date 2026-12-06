@@ -155,8 +155,9 @@ impl Repo {
         Ok(Some(Identity { name, email }))
     }
 
-    /// An empty value counts as unset, since git refuses to commit with one.
-    fn config(&self, key: &str) -> Result<Option<String>, GitError> {
+    /// A setting as `git config` resolves it here. An empty value counts as unset, since git
+    /// refuses to commit with one.
+    pub fn config(&self, key: &str) -> Result<Option<String>, GitError> {
         let mut command = self.git();
         command.args(["config", "--get", key]);
         Ok(run::optional_line(&mut command, "config")?.filter(|value| !value.is_empty()))

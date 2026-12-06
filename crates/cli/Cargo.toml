@@ -15,9 +15,14 @@ path = "src/main.rs"
 mcp-docs-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+# Names the Index file that `index rebuild` sets aside.
+jiff.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The files `$EDITOR` works on: unpredictably named, private, and kept when a write fails.
+tempfile.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

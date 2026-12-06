@@ -304,6 +304,14 @@ impl CurrentViewChange {
     }
 }
 
+/// How many objects of a Project that moved away were deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RemovedContent {
+    pub revisions: usize,
+    pub checkpoints: usize,
+    pub views: usize,
+}
+
 /// What a sweep deleted, or in a dry run would delete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepReport {

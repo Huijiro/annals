@@ -28,6 +28,7 @@ fn entry(seq: u64, change: Change) -> Entry {
             base_revision: None,
             pins: Vec::new(),
             dirty: false,
+            imported: None,
         },
     }
 }
@@ -81,6 +82,7 @@ fn create(kind: Kind, name: &str) -> (DocId, RevId, Change) {
         tags: Vec::new(),
         adr_status: None,
         supersedes: None,
+        aliases: Vec::new(),
     };
     (doc, rev, change)
 }

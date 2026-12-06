@@ -146,6 +146,47 @@ impl SqliteIndex {
         self
     }
 
+    /// Carries the Index at `from` over to `to`, for a Project that moved to a Store with the
+    /// same entries, and empties the old one, which would never hear of a later erasure. An
+    /// Index already at `to` is kept. Returns whether there was one to carry over.
+    pub async fn adopt(from: &Path, to: &Path, project: ProjectId) -> Result<bool, IndexError> {
+        if !from.exists() {
+            return Ok(false);
+        }
+        let old = Self::open(from, project).await?;
+        let carried = !to.exists();
+        if carried {
+            let to = to.to_owned();
+            let mut staging = OsString::from(&to);
+            staging.push(format!(".moving-{}", std::process::id()));
+            let staging = PathBuf::from(staging);
+            let failed = {
+                let path = to.display().to_string();
+                move |reason: String| IndexError::Open {
+                    path: path.clone(),
+                    reason,
+                }
+            };
+            old.with_connection(move |connection| {
+                let parent = to
+                    .parent()
+                    .ok_or_else(|| failed("no directory".to_owned()))?;
+                fs::create_dir_all(parent).map_err(|error| failed(error.to_string()))?;
+                let target = staging
+                    .to_str()
+                    .ok_or_else(|| failed("the path is not UTF-8".to_owned()))?;
+                // A consistent copy even while other processes write, unlike copying files.
+                connection
+                    .execute("VACUUM INTO ?1", [target])
+                    .map_err(database)?;
+                fs::rename(&staging, &to).map_err(|error| failed(error.to_string()))
+            })
+            .await??;
+        }
+        old.rebuild().await?;
+        Ok(carried)
+    }
+
     /// Empties the Index, inside the database because other processes may have it open. The
     /// next `catch_up` fills it again.
     pub async fn rebuild(&self) -> Result<(), IndexError> {
@@ -239,7 +280,10 @@ impl SqliteIndex {
         let mut touched: BTreeMap<DocId, (&Document, Seq, Vec<&Entry>)> = BTreeMap::new();
         let mut erased: BTreeMap<DocId, Vec<(Seq, RevId)>> = BTreeMap::new();
         for entry in entries {
-            let id = entry.change.doc();
+            // `moved` is about no Document, and changes nothing the Index holds.
+            let Some(id) = entry.change.doc() else {
+                continue;
+            };
             let document = state.document(id).ok_or_else(|| {
                 IndexError::Database(format!(
                     "Change Log entry {} names Document {id}, which the Project state lacks",

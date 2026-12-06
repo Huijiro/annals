@@ -129,7 +129,9 @@ impl From<ProjectError> for OpsError {
             | ProjectError::MissingEntry(_)
             | ProjectError::Contended(_)
             | ProjectError::NoIdentity(_)
-            | ProjectError::ErasureIncomplete { .. } => "",
+            | ProjectError::ErasureIncomplete { .. }
+            | ProjectError::Moved { .. }
+            | ProjectError::Move(_) => "",
             ProjectError::Store(
                 StoreError::NewerLayout { .. }
                 | StoreError::Unavailable { .. }

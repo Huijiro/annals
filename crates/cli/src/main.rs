@@ -3,6 +3,7 @@ mod credentials_cmd;
 mod editor;
 mod export;
 mod index;
+mod move_cmd;
 mod output;
 mod read;
 mod serve;
@@ -44,6 +45,8 @@ enum Command {
         #[command(subcommand)]
         command: store_cmd::StoreCommand,
     },
+    /// Move the Project to another Store
+    Move(move_cmd::Args),
     /// Print credentials as AWS `credential_process` JSON
     #[command(hide = true)]
     Credentials {
@@ -62,6 +65,7 @@ async fn main() -> ExitCode {
         Command::Export(args) => export::run(&global, args).await,
         Command::Index(command) => index::run(&global, command).await,
         Command::Store { command } => store_cmd::run(&global, command).await,
+        Command::Move(args) => move_cmd::run(&global, args).await,
         Command::Credentials { command } => credentials_cmd::run(*command).await,
     };
     match done {

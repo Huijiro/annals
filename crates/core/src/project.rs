@@ -1,6 +1,8 @@
 //! A Project in a Store: reading it, and committing changes to it under the commit rule
 //! (spec §5, ADR 0006).
 
+mod moving;
+
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -14,15 +16,17 @@ use mcp_docs_git::{GitError, Repo, normalize_remote};
 use tokio::sync::{Mutex, MutexGuard};
 use ulid::Ulid;
 
-use crate::change::{Author, Change, NewJournal, RevisionEnvelope};
+use crate::change::{Author, Change, ImportSource, NewJournal, RevisionEnvelope};
 use crate::document::{AdrStatus, DocRef, Kind, Slug, slugify};
 use crate::reference::{self, InvalidReference, Pin, RepoRef, Staleness, repo_references};
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter, FrontmatterError, Revision};
 use crate::state::{CheckpointError, Document, ProjectState, Rejection, ReplayError};
 use crate::store::{
     AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, ENTRY_FORMAT, Entry,
-    ProjectId, RevId, Seq, Store, StoreError, SweepReport,
+    ProjectId, RevId, Seq, Store, StoreError, StoreId, SweepReport,
 };
+
+pub use moving::{Handover, MoveError};
 
 pub const DEFAULT_CHECKPOINT_INTERVAL: NonZeroU64 = NonZeroU64::MIN.saturating_add(999);
 
@@ -48,6 +52,13 @@ pub enum ProjectError {
          ({reason}). Upgrade mcp-docs"
     )]
     Halted { seq: Seq, reason: String },
+    #[error(
+        "Project moved to Store {to}; update your config: map the Project to that Store in the \
+         User Config (Change Log entry {seq})"
+    )]
+    Moved { seq: Seq, to: StoreId },
+    #[error(transparent)]
+    Move(#[from] MoveError),
     #[error(transparent)]
     Checkpoint(#[from] CheckpointError),
     #[error("cannot write the frontmatter: {0}")]
@@ -101,6 +112,7 @@ impl From<ReplayError> for ProjectError {
                 seq,
                 reason: format!("it has format {found}"),
             },
+            ReplayError::Moved { seq, to } => Self::Moved { seq, to },
             other => Self::Replay(other),
         }
     }
@@ -124,12 +136,19 @@ pub enum Warning {
     AlreadyErased(Seq),
 }
 
-/// Where syncing stopped: at an entry this binary cannot understand (ADR 0009). Everything
-/// before it can still be read, and nothing can be written.
+/// Where syncing stopped: at an entry this binary cannot understand (ADR 0009), or at the
+/// one that moved the Project away. Everything before it can still be read, and nothing can
+/// be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Halt {
     pub seq: Seq,
-    pub reason: String,
+    pub cause: HaltCause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HaltCause {
+    Unknown { reason: String },
+    Moved { to: StoreId },
 }
 
 /// Who is writing, and from which checkout. Revision Envelopes and Pins are built from this.
@@ -227,6 +246,17 @@ pub struct Reading {
     pub as_of: Seq,
 }
 
+/// What is known about a file being imported, recorded in place of who is writing and when.
+#[derive(Debug, Clone)]
+pub struct Provenance {
+    /// From the file's git history, the only record there is.
+    pub author: Author,
+    pub at: Timestamp,
+    /// Whether the file differed from HEAD.
+    pub dirty: bool,
+    pub source: ImportSource,
+}
+
 /// What git says about the checkout a change is written from.
 #[derive(Debug, Clone, Default)]
 struct Checkout {
@@ -235,6 +265,7 @@ struct Checkout {
     head: Option<String>,
     dirty: bool,
     pins: Vec<Pin>,
+    imported: Option<Provenance>,
 }
 
 impl Checkout {
@@ -247,6 +278,7 @@ impl Checkout {
             head: repo.head()?,
             dirty: repo.is_dirty(".")?,
             pins: reference::pin(repo, references)?,
+            imported: None,
         })
     }
 
@@ -259,15 +291,17 @@ impl Checkout {
     }
 
     fn envelope(&self, author: &Author, base: Option<RevId>, pins: bool) -> RevisionEnvelope {
+        let imported = self.imported.as_ref();
         RevisionEnvelope {
-            author: author.clone(),
-            at: Timestamp::now(),
+            author: imported.map_or(author, |from| &from.author).clone(),
+            at: imported.map_or_else(Timestamp::now, |from| from.at),
             repo: self.remote.clone(),
             branch: self.branch.clone(),
             head: self.head.clone(),
             base_revision: base,
             pins: if pins { self.pins.clone() } else { Vec::new() },
-            dirty: self.dirty,
+            dirty: imported.map_or(self.dirty, |from| from.dirty),
+            imported: imported.map(|from| from.source.clone()),
         }
     }
 }
@@ -366,7 +400,14 @@ impl Project {
     pub async fn sync_readable(&self) -> Result<Option<Halt>> {
         match self.sync().await {
             Ok(_) => Ok(None),
-            Err(ProjectError::Halted { seq, reason }) => Ok(Some(Halt { seq, reason })),
+            Err(ProjectError::Halted { seq, reason }) => Ok(Some(Halt {
+                seq,
+                cause: HaltCause::Unknown { reason },
+            })),
+            Err(ProjectError::Moved { seq, to }) => Ok(Some(Halt {
+                seq,
+                cause: HaltCause::Moved { to },
+            })),
             Err(error) => Err(error),
         }
     }
@@ -450,10 +491,9 @@ impl Project {
             } = plan(&state)?;
             state.validate(&change)?;
             let doc = change.doc();
-            let revisions: Vec<(DocId, RevId, Bytes)> = change
-                .revision()
-                .zip(revision)
-                .map(|(rev, file)| (doc, rev, Bytes::from(file)))
+            let revisions: Vec<(DocId, RevId, Bytes)> = doc
+                .zip(change.revision().zip(revision))
+                .map(|(doc, (rev, file))| (doc, rev, Bytes::from(file)))
                 .into_iter()
                 .collect();
             let entry = Entry {
@@ -466,7 +506,10 @@ impl Project {
             match self.store.append(&self.id, &entry, &revisions).await? {
                 AppendOutcome::SeqTaken => continue,
                 AppendOutcome::Appended => {
-                    let old_views = state.document(doc).map(view_files).unwrap_or_default();
+                    let old_views = doc
+                        .and_then(|doc| state.document(doc))
+                        .map(view_files)
+                        .unwrap_or_default();
                     state.apply(&entry)?;
                     let warnings = self.after_commit(&state, &entry, &old_views).await;
                     return Ok(Committed { entry, warnings });
@@ -478,7 +521,30 @@ impl Project {
 
     pub async fn create(&self, context: &WriteContext, new: NewDocument) -> Result<Committed> {
         let checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
-        self.commit(context, &checkout, |state| {
+        self.create_from(context, &checkout, new, &[]).await
+    }
+
+    /// [`Project::create`] for a file being imported, which may arrive with former names.
+    pub async fn import_document(
+        &self,
+        context: &WriteContext,
+        new: NewDocument,
+        aliases: &[Slug],
+        from: Provenance,
+    ) -> Result<Committed> {
+        let mut checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
+        checkout.imported = Some(from);
+        self.create_from(context, &checkout, new, aliases).await
+    }
+
+    async fn create_from(
+        &self,
+        context: &WriteContext,
+        checkout: &Checkout,
+        new: NewDocument,
+        aliases: &[Slug],
+    ) -> Result<Committed> {
+        self.commit(context, checkout, |state| {
             let supersedes = match &new.supersedes {
                 Some(target) => Some(state.resolve(target)?.id),
                 None => None,
@@ -511,6 +577,7 @@ impl Project {
                     tags: new.tags.clone(),
                     adr_status,
                     supersedes,
+                    aliases: aliases.to_vec(),
                 },
                 base: None,
                 revision: Some(file),
@@ -562,6 +629,27 @@ impl Project {
     /// Appends a Journal Entry, creating the Journal if this is its first.
     pub async fn append_journal(&self, context: &WriteContext, new: NewEntry) -> Result<Committed> {
         let checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
+        self.append_from(context, &checkout, new).await
+    }
+
+    /// [`Project::append_journal`] for a file being imported.
+    pub async fn import_entry(
+        &self,
+        context: &WriteContext,
+        new: NewEntry,
+        from: Provenance,
+    ) -> Result<Committed> {
+        let mut checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
+        checkout.imported = Some(from);
+        self.append_from(context, &checkout, new).await
+    }
+
+    async fn append_from(
+        &self,
+        context: &WriteContext,
+        checkout: &Checkout,
+        new: NewEntry,
+    ) -> Result<Committed> {
         // The branch, when it names the Journal, is also the title of a new one.
         let (target, branch) = match &new.journal {
             Some(target) => (target.clone(), None),
@@ -581,7 +669,7 @@ impl Project {
                 (DocRef::Slug(Kind::Journal, slug), Some(branch))
             }
         };
-        self.commit(context, &checkout, |state| {
+        self.commit(context, checkout, |state| {
             let (journal, create_journal) = match (state.resolve(&target), &target) {
                 (Ok(document), _) => (document.id, None),
                 (Err(_), DocRef::Slug(Kind::Journal, slug)) => (
@@ -775,7 +863,11 @@ impl Project {
             return Ok(());
         }
         let mut state = self.state.lock().await;
-        self.catch_up(&mut state).await?;
+        match self.catch_up(&mut state).await {
+            // A move that came right after the erasure leaves the state with it applied.
+            Ok(()) | Err(ProjectError::Moved { .. }) => {}
+            Err(error) => return Err(error),
+        }
         let Some(document) = state.document(doc) else {
             return Ok(());
         };
@@ -799,9 +891,13 @@ impl Project {
     /// reports them. A log that cannot be read to its end is not swept, because entries past
     /// the halt may name Revisions that would look unused.
     pub async fn sweep(&self, grace: Duration, dry_run: bool) -> Result<SweepReport> {
-        let keep: HashSet<(DocId, RevId)> = self
-            .synced()
-            .await?
+        let mut state = self.state.lock().await;
+        match self.catch_up(&mut state).await {
+            // Nothing can follow `moved`, so the log is known to its end.
+            Ok(()) | Err(ProjectError::Moved { .. }) => {}
+            Err(error) => return Err(error),
+        }
+        let keep: HashSet<(DocId, RevId)> = state
             .documents()
             .flat_map(|document| {
                 document
@@ -811,6 +907,7 @@ impl Project {
                     .map(|record| (document.id, record.rev))
             })
             .collect();
+        drop(state);
         Ok(self.store.sweep(&self.id, &keep, grace, dry_run).await?)
     }
 
@@ -882,10 +979,10 @@ impl Project {
                 Ok(found) => content = Some(found),
                 // Another process may have erased it since the last sync.
                 Err(error @ ProjectError::MissingRevision { .. }) => {
-                    self.sync_readable().await?;
+                    let halt = self.sync_readable().await?;
                     erased = self.erasure(document.id, rev).await;
                     if erased.is_none() {
-                        return Err(error);
+                        return Err(moved_away(halt).unwrap_or(error));
                     }
                 }
                 Err(error) => return Err(error),
@@ -1003,7 +1100,7 @@ impl Project {
         // cannot.
         if self.writes_views()
             && !matches!(entry.change, Change::Erased { .. })
-            && let Some(document) = state.document(entry.change.doc())
+            && let Some(document) = entry.change.doc().and_then(|doc| state.document(doc))
             && let Err(error) = self
                 .write_views(document, old_views, &view_files(document))
                 .await
@@ -1068,10 +1165,16 @@ impl Project {
             .into_iter()
             .map(|(document, path, rev)| self.view_file(document, path, rev))
             .collect();
-        futures::stream::iter(files)
+        match futures::stream::iter(files)
             .buffered(CONCURRENT_READS)
             .try_collect()
             .await
+        {
+            Err(error @ ProjectError::MissingRevision { .. }) => {
+                Err(moved_away(self.sync_readable().await?).unwrap_or(error))
+            }
+            done => done,
+        }
     }
 
     async fn view_file(
@@ -1150,6 +1253,18 @@ impl Found {
             superseded_by,
             as_of,
         })
+    }
+}
+
+/// A Revision that is gone from a Store the Project has left was removed by the move, which
+/// says more than that it is missing.
+fn moved_away(halt: Option<Halt>) -> Option<ProjectError> {
+    match halt {
+        Some(Halt {
+            seq,
+            cause: HaltCause::Moved { to },
+        }) => Some(ProjectError::Moved { seq, to }),
+        _ => None,
     }
 }
 

@@ -16,7 +16,7 @@ use super::types::{Meta, StoreInfo, SweepRequest, Warning, WarningCode};
 use super::{OpsError, Result, sweep};
 use crate::credentials::Host;
 use crate::index::{Index, IndexError};
-use crate::project::{Halt, Project};
+use crate::project::{Halt, HaltCause, Project, ProjectError};
 use crate::store::{
     LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, folder_of,
     open_s3, open_store,
@@ -81,9 +81,9 @@ struct Opened {
 }
 
 #[derive(Clone)]
-struct OpenedStore {
-    store: Arc<dyn Store>,
-    folder: Option<PathBuf>,
+pub(super) struct OpenedStore {
+    pub store: Arc<dyn Store>,
+    pub folder: Option<PathBuf>,
     /// The User Config entry it was opened from; none for an In-repo Store.
     config: Option<StoreConfig>,
 }
@@ -190,6 +190,15 @@ impl Session {
             }
         };
         if let Some(halt) = found.halt {
+            // With the Revisions gone from the Store it left, "moved" is the whole answer.
+            if let HaltCause::Moved { to } = halt.cause
+                && matches!(
+                    caught_up.index_error,
+                    Some(IndexError::Store(StoreError::NotFound(_)))
+                )
+            {
+                return Err(ProjectError::Moved { seq: halt.seq, to }.into());
+            }
             self.halted(&halt);
         }
         if found.may_be_behind {
@@ -199,14 +208,25 @@ impl Session {
     }
 
     pub fn halted(&mut self, halt: &Halt) {
-        self.warn(Warning::new(
-            WarningCode::Halted,
-            format!(
-                "showing the Project as of before Change Log entry {}, which this mcp-docs \
-                 cannot understand ({}). Writes are refused until you upgrade mcp-docs",
-                halt.seq, halt.reason
+        let warning = match &halt.cause {
+            HaltCause::Unknown { reason } => Warning::new(
+                WarningCode::Halted,
+                format!(
+                    "showing the Project as of before Change Log entry {}, which this mcp-docs \
+                     cannot understand ({reason}). Writes are refused until you upgrade mcp-docs",
+                    halt.seq
+                ),
             ),
-        ));
+            HaltCause::Moved { to } => Warning::new(
+                WarningCode::Moved,
+                format!(
+                    "Project moved to Store {to}; update your config. Showing it as of before \
+                     Change Log entry {}, and writes are refused",
+                    halt.seq
+                ),
+            ),
+        };
+        self.warn(warning);
     }
 
     pub fn may_be_behind(&mut self) {
@@ -400,7 +420,7 @@ impl Engine {
     }
 
     /// With `create` unset, a Store that is not there is an error and nothing is written.
-    async fn open_at(
+    pub(super) async fn open_at(
         &self,
         url: &str,
         folder: Option<PathBuf>,
@@ -466,13 +486,23 @@ impl Engine {
 
 /// Where a Store is: its URL, with a relative folder resolved, and the User Config entry it
 /// comes from, if any.
-struct Place {
-    url: String,
-    folder: Option<PathBuf>,
-    config: Option<StoreConfig>,
+pub(super) struct Place {
+    pub url: String,
+    pub folder: Option<PathBuf>,
+    pub config: Option<StoreConfig>,
 }
 
-fn place(location: Location) -> Result<Place> {
+impl Place {
+    /// Whether both name one Store, however a folder is spelled.
+    pub fn same_as(&self, other: &Place) -> bool {
+        match (&self.folder, &other.folder) {
+            (Some(one), Some(other)) => one == other,
+            _ => self.url == other.url,
+        }
+    }
+}
+
+pub(super) fn place(location: Location) -> Result<Place> {
     Ok(match location {
         Location::InRepo { root } => Place {
             url: format!("file://{}", root.display()),
@@ -499,7 +529,7 @@ fn place(location: Location) -> Result<Place> {
 
 /// Keeps an In-repo Store out of the repository without touching the repository's own
 /// `.gitignore`.
-fn ignore_itself(root: &Path) -> io::Result<()> {
+pub(super) fn ignore_itself(root: &Path) -> io::Result<()> {
     match std::fs::File::create_new(root.join(".gitignore")) {
         Ok(mut file) => file.write_all(b"*\n"),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),

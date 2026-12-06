@@ -91,10 +91,14 @@ impl Engine {
             ));
         }
         let state = session.handle.project.state().await;
-        let doc = committed.entry.change.doc();
-        let document = state.document(doc).ok_or_else(|| OpsError::NotFound {
-            what: format!("Document {doc}"),
-        })?;
+        let document = committed
+            .entry
+            .change
+            .doc()
+            .and_then(|doc| state.document(doc))
+            .ok_or_else(|| OpsError::NotFound {
+                what: format!("the Document of Change Log entry {}", committed.entry.seq),
+            })?;
         let name = name_of(document);
         let references = match Judged::new(&session.repo, &document.pins).await {
             Ok(judged) => judged.references(&document.pins),

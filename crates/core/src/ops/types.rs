@@ -8,7 +8,7 @@ use crate::change::{Author, RevisionEnvelope};
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::{Pin, Staleness};
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter};
-use crate::store::{DocId, ProjectId, RevId, Seq};
+use crate::store::{DocId, ProjectId, RemovedContent, RevId, Seq, StoreId};
 
 /// What every response says about where it came from (spec §9).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -53,6 +53,8 @@ pub enum WarningCode {
     MayBeBehind,
     /// The Change Log holds an entry this binary cannot understand.
     Halted,
+    /// The Project has moved to another Store, which the User Config does not name yet.
+    Moved,
     /// The Store's layout is newer than this binary, so it cannot be written.
     NewerLayout,
     UnusableCheckpoint,
@@ -279,6 +281,7 @@ pub enum Operation {
     Remove,
     Restore,
     Erased,
+    Moved,
 }
 
 // log, which only the CLI offers
@@ -553,6 +556,43 @@ pub struct SweepRequest {
     pub store: Option<String>,
     /// Only report what would be deleted.
     pub dry_run: bool,
+}
+
+// move, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct MoveRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// A Store named in the User Config.
+    pub to: String,
+    /// Delete what the old Store holds of the Project, keeping its Change Log.
+    pub remove_source: bool,
+}
+
+/// A handover that has happened. The User Config still has to say so.
+#[derive(Debug, Clone, Serialize)]
+pub struct MoveResponse {
+    /// `store` is the one the Project moved to.
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub from: StoreInfo,
+    /// What the User Config calls the new Store.
+    pub name: String,
+    /// The `moved` entry that ends the old Store's Change Log.
+    pub moved_entry: Seq,
+    /// Change Log entries the new Store holds, under the same numbers.
+    pub entries: u64,
+    /// Revisions read back from the new Store and found the same.
+    pub revisions: usize,
+    pub checkpoints: usize,
+    /// An earlier run had already handed over.
+    pub resumed: bool,
+    /// What was deleted from the old Store, with `--remove-source`.
+    pub removed: Option<RemovedContent>,
+    /// The old Store's ID and the new one's.
+    #[serde(skip)]
+    pub store_ids: (StoreId, StoreId),
 }
 
 /// What sweeping a Store deleted, or in a dry run would delete.

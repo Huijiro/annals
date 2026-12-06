@@ -8,6 +8,7 @@ mod engine;
 mod error;
 mod markdown;
 mod queries;
+mod relocate;
 mod resolve;
 mod staleness;
 mod sweep;

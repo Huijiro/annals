@@ -13,18 +13,20 @@ use ulid::Ulid;
 use super::engine::{Engine, Session};
 use super::staleness::{Judged, is_stale, stale_warning};
 use super::types::{
-    FrontmatterOutput, HistoryItem, HistoryRequest, HistoryResponse, Operation, ReadRequest,
-    ReadResponse, ReferenceOutput, SearchRequest, SearchResponse, SearchRow, WarningCode,
+    Export, ExportFile, ExportRequest, FrontmatterOutput, HistoryItem, HistoryRequest,
+    HistoryResponse, IndexRequest, IndexState, LogItem, LogRequest, LogResponse, Operation,
+    ReadRequest, ReadResponse, ReferenceOutput, SearchRequest, SearchResponse, SearchRow,
+    WarningCode,
 };
 use super::{OpsError, Result};
 use crate::change::Change;
 use crate::document::{DocRef, Kind};
 use crate::index::SearchQuery;
-use crate::project::Frontmatter;
+use crate::project::{Frontmatter, Reading};
 use crate::reference::RepoRef;
 use crate::revision::Revision;
 use crate::state::{Document, ProjectState};
-use crate::store::{DocId, RevId, Seq};
+use crate::store::{DocId, Entry, RevId, Seq};
 
 pub const RESOURCE_SCHEME: &str = "mcp-docs://";
 
@@ -32,6 +34,8 @@ const SEARCH_LIMIT: u32 = 20;
 const SEARCH_LIMIT_MAX: u32 = 100;
 const HISTORY_LIMIT: u32 = 50;
 const HISTORY_LIMIT_MAX: u32 = 200;
+const LOG_LIMIT: u32 = 20;
+const LOG_LIMIT_MAX: u32 = 1000;
 /// A Journal resource shows this many of its latest Entries.
 const RESOURCE_ENTRIES: usize = 50;
 
@@ -147,6 +151,70 @@ impl Session {
         let document = find(&state, target, include_removed)?.clone();
         Ok((state, document))
     }
+
+    /// The Project's state, now or as of an earlier Change Log entry.
+    async fn state_at(&mut self, as_of: Option<Seq>) -> Result<ProjectState> {
+        let skipped = self.catch_up_to_read(false).await?;
+        let mut state = self.handle.project.state().await;
+        let Some(seq) = as_of else {
+            return Ok(state);
+        };
+        if skipped && state.head() < Some(seq) {
+            self.catch_up_to_read(true).await?;
+            state = self.handle.project.state().await;
+        }
+        if seq < Seq::FIRST || state.head() < Some(seq) {
+            return Err(OpsError::NotFound {
+                what: format!("Change Log entry {seq}"),
+            });
+        }
+        if state.head() == Some(seq) {
+            return Ok(state);
+        }
+        Ok(self.handle.project.state_as_of(seq).await?)
+    }
+
+    fn read_response(mut self, reading: Reading) -> ReadResponse {
+        let references: Vec<ReferenceOutput> = reading
+            .references
+            .into_iter()
+            .map(|reference| ReferenceOutput {
+                path: reference.path,
+                staleness: reference.staleness,
+                pin: reference.pin,
+            })
+            .collect();
+        let document = reading.document;
+        let name = name_of(&document);
+        if let Some(warning) = stale_warning(&name, &references) {
+            self.warn(warning);
+        }
+        ReadResponse {
+            meta: self.meta(Some(reading.as_of)),
+            id: document.id,
+            document: name,
+            kind: document.kind,
+            slug: document.slug,
+            aliases: document.aliases.into_iter().collect(),
+            title: document.title,
+            tags: document.tags,
+            status: document.adr_status,
+            superseded_by: reading.superseded_by,
+            removed: document.removed,
+            revision: reading.revision,
+            current_revision: document.current,
+            revisions: document.revisions.len(),
+            frontmatter: match reading.frontmatter {
+                Frontmatter::Document(frontmatter) => FrontmatterOutput::Document(frontmatter),
+                Frontmatter::JournalEntry(frontmatter) => {
+                    FrontmatterOutput::JournalEntry(frontmatter)
+                }
+            },
+            body: reading.body,
+            envelope: reading.envelope,
+            references,
+        }
+    }
 }
 
 impl Engine {
@@ -251,45 +319,148 @@ impl Engine {
             .project
             .read_synced(&DocRef::Id(found.id), revision, Some(&session.repo))
             .await?;
-        let references: Vec<ReferenceOutput> = reading
-            .references
-            .into_iter()
-            .map(|reference| ReferenceOutput {
-                path: reference.path,
-                staleness: reference.staleness,
-                pin: reference.pin,
-            })
-            .collect();
-        let document = reading.document;
-        let name = name_of(&document);
-        if let Some(warning) = stale_warning(&name, &references) {
-            session.warn(warning);
+        Ok(session.read_response(reading))
+    }
+
+    /// `read` as the Project was once Change Log entry `as_of` was committed: the Slugs,
+    /// metadata and current Revisions are the ones of then. Staleness is still judged
+    /// against the files as they are now.
+    pub async fn read_as_of(
+        &self,
+        roots: &[PathBuf],
+        request: ReadRequest,
+        as_of: Seq,
+    ) -> Result<ReadResponse> {
+        let target = parse_target(&request.document)?;
+        let revision = request
+            .revision
+            .as_deref()
+            .map(|text| parse_revision("revision", text))
+            .transpose()?;
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        let state = session.state_at(Some(as_of)).await?;
+        let id = find(&state, &target, request.include_removed)?.id;
+        let reading = session
+            .handle
+            .project
+            .read_in(&state, &DocRef::Id(id), revision, Some(&session.repo))
+            .await?;
+        Ok(session.read_response(reading))
+    }
+
+    /// The current Revision of a Document that can be revised, so that a caller composing
+    /// a new body learns that it cannot before doing the work.
+    pub async fn read_to_revise(
+        &self,
+        roots: &[PathBuf],
+        request: ReadRequest,
+    ) -> Result<ReadResponse> {
+        if self.read_only() {
+            return Err(OpsError::ReadOnly);
         }
-        Ok(ReadResponse {
-            meta: session.meta(Some(reading.as_of)),
-            id: document.id,
-            document: name,
-            kind: document.kind,
-            slug: document.slug,
-            aliases: document.aliases.into_iter().collect(),
-            title: document.title,
-            tags: document.tags,
-            status: document.adr_status,
-            superseded_by: reading.superseded_by,
-            removed: document.removed,
-            revision: reading.revision,
-            current_revision: document.current,
-            revisions: document.revisions.len(),
-            frontmatter: match reading.frontmatter {
-                Frontmatter::Document(frontmatter) => FrontmatterOutput::Document(frontmatter),
-                Frontmatter::JournalEntry(frontmatter) => {
-                    FrontmatterOutput::JournalEntry(frontmatter)
-                }
-            },
-            body: reading.body,
-            envelope: reading.envelope,
-            references,
+        let target = parse_target(&request.document)?;
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        session.catch_up_to_read(true).await?;
+        let state = session.handle.project.state().await;
+        let document = find(&state, &target, false)?;
+        state
+            .validate(&Change::Revise {
+                doc: document.id,
+                rev: RevId::generate(),
+                base: document.current,
+                slug: None,
+                title: None,
+                tags: None,
+            })
+            .map_err(|rejection| OpsError::from_project(rejection.into(), &state))?;
+        let reading = session
+            .handle
+            .project
+            .read_synced(&DocRef::Id(document.id), None, Some(&session.repo))
+            .await?;
+        Ok(session.read_response(reading))
+    }
+
+    /// The latest entries of the Change Log, whatever Document they are about.
+    pub async fn log(&self, roots: &[PathBuf], request: LogRequest) -> Result<LogResponse> {
+        let limit = limit(request.limit, LOG_LIMIT, LOG_LIMIT_MAX)?;
+        let before = parse_seq_cursor(request.cursor.as_deref(), "log")?;
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        session.catch_up_to_read(false).await?;
+        let state = session.handle.project.state().await;
+        let head = state.head().map_or(0, |head| head.0);
+        let newest = before.map_or(head, |before| head.min(before.0.saturating_sub(1)));
+        let seqs: Vec<Seq> = (Seq::FIRST.0..=newest).rev().take(limit).map(Seq).collect();
+        let next_cursor = seqs
+            .last()
+            .filter(|oldest| **oldest > Seq::FIRST)
+            .map(ToString::to_string);
+        let changes = session
+            .handle
+            .project
+            .entries(&seqs)
+            .await?
+            .into_iter()
+            .map(|entry| {
+                let id = entry.change.doc();
+                let document = state.document(id).ok_or_else(|| OpsError::NotFound {
+                    what: format!("Document {id}"),
+                })?;
+                Ok(LogItem {
+                    id,
+                    document: name_of(document),
+                    change: history_item(entry),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(LogResponse {
+            meta: session.meta(state.head()),
+            changes,
+            next_cursor,
         })
+    }
+
+    pub async fn export(&self, roots: &[PathBuf], request: ExportRequest) -> Result<Export> {
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        let state = session.state_at(request.as_of).await?;
+        let files = session
+            .handle
+            .project
+            .view(&state)
+            .await?
+            .into_iter()
+            .map(|(path, text)| ExportFile { path, text })
+            .collect();
+        Ok(Export {
+            meta: session.meta(state.head()),
+            files,
+        })
+    }
+
+    /// How far the Index has come, without bringing it any further.
+    pub async fn index_state(
+        &self,
+        roots: &[PathBuf],
+        request: IndexRequest,
+    ) -> Result<IndexState> {
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        if let Some(halt) = session.handle.project.sync_readable().await? {
+            session.halted(&halt);
+        }
+        index_state(session).await
+    }
+
+    /// Brings the Index up to the Change Log now, however recently it last was.
+    pub async fn index_catch_up(
+        &self,
+        roots: &[PathBuf],
+        request: IndexRequest,
+    ) -> Result<IndexState> {
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        if let Some(error) = session.catch_up(true).await?.index_error {
+            return Err(error.into());
+        }
+        index_state(session).await
     }
 
     pub async fn history(
@@ -299,17 +470,7 @@ impl Engine {
     ) -> Result<HistoryResponse> {
         let target = parse_target(&request.document)?;
         let limit = limit(request.limit, HISTORY_LIMIT, HISTORY_LIMIT_MAX)?;
-        let before = request
-            .cursor
-            .as_deref()
-            .map(|cursor| {
-                cursor.parse().map(Seq).map_err(|_| {
-                    OpsError::InvalidInput(format!(
-                        "{cursor:?} is not a cursor of this history. Pass `next_cursor` unchanged"
-                    ))
-                })
-            })
-            .transpose()?;
+        let before = parse_seq_cursor(request.cursor.as_deref(), "history")?;
         let mut session = self.session(roots, request.repo_path.as_deref()).await?;
         // Removal is part of a Document's history, so removed ones have one too.
         let (state, document) = session.locate(&target, true).await?;
@@ -330,16 +491,7 @@ impl Engine {
             .entries(&seqs)
             .await?
             .into_iter()
-            .map(|entry| {
-                let (operation, detail) = describe(&entry.change);
-                HistoryItem {
-                    seq: entry.seq,
-                    operation,
-                    revision: entry.change.revision(),
-                    detail,
-                    envelope: entry.envelope,
-                }
-            })
+            .map(history_item)
             .collect();
         let name = name_of(&document);
         let judged = Judged::new(&session.repo, &document.pins).await?;
@@ -486,6 +638,50 @@ pub(super) async fn stale_documents(
         .filter(|document| document.pins.iter().any(|pin| is_stale(&judged.of(pin))))
         .map(|document| document.id)
         .collect())
+}
+
+async fn index_state(session: Session) -> Result<IndexState> {
+    let head = session.handle.project.state().await.head();
+    // Only what every page says is wanted: the entry the Index is as of.
+    let page = session
+        .handle
+        .index
+        .search(&SearchQuery {
+            include_superseded: true,
+            include_removed: true,
+            limit: 1,
+            ..SearchQuery::default()
+        })
+        .await?;
+    Ok(IndexState {
+        may_be_behind: page.may_be_behind || page.as_of < head,
+        meta: session.meta(page.as_of),
+        head,
+    })
+}
+
+/// A cursor of a listing of Change Log entries, newest first: the last one shown.
+fn parse_seq_cursor(cursor: Option<&str>, listing: &str) -> Result<Option<Seq>> {
+    cursor
+        .map(|cursor| {
+            cursor.parse().map(Seq).map_err(|_| {
+                OpsError::InvalidInput(format!(
+                    "{cursor:?} is not a cursor of this {listing}. Pass `next_cursor` unchanged"
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn history_item(entry: Entry) -> HistoryItem {
+    let (operation, detail) = describe(&entry.change);
+    HistoryItem {
+        seq: entry.seq,
+        operation,
+        revision: entry.change.revision(),
+        detail,
+        envelope: entry.envelope,
+    }
 }
 
 fn describe(change: &Change) -> (Operation, Option<String>) {

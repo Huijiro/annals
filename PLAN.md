@@ -12,7 +12,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 4. Change Log and Document model
 - [x] 5. Index
 - [x] 6. Operations layer and MCP server (dogfood on this repo from here)
-- [ ] 7. CLI
+- [x] 7. CLI
 - [ ] 8. S3 backend and credentials
 - [ ] 9. Setup, skill and hooks (try on an Oz worktree)
 - [ ] 10. Removal, Erasure and sweep
@@ -29,11 +29,11 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: Step 4 added `yaml_serde` (frontmatter), `pulldown-cmark` (finding `repo:` links) and `jiff` (timestamps). A write without a checkout records no Pins.
 - 2026-12-06: `crates/core/src/index/mod.rs` fixes the `Index` trait and search types so that steps 5 and 6 can run in parallel.
 - 2026-12-06: `IndexFactory` is async, because opening SQLite retries. `serve` uses `SqliteIndex` at `~/.cache/mcp-docs/index/<store>/<project>.db`. rmcp roots are requested only when the client offers them (5 s timeout).
+- 2026-12-06: CLI. `index rebuild` empties the Index inside the database, and only a file that is no database is renamed aside. `adr status` has no `--superseded-by`: supersede is recorded only on the newer ADR (ADR 0003), so it is `new adr --supersedes`.
 
 ## Follow-ups
 
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
-- `index rebuild` (step 7) must handle a file that isn't a database: `open` fails with `Corrupt`, so remove or rename the file first.
 - The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
 
 ## Open questions

@@ -3,16 +3,13 @@
 //! `rmcp` cannot write Document contents to a log.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use mcp_docs_core::index::Index;
-use mcp_docs_core::index::sqlite::SqliteIndex;
 use mcp_docs_core::ops::{
     AppendJournalRequest, BriefRequest, BriefResponse, CreateRequest, Engine, HistoryRequest,
-    HistoryResponse, IndexFactory, Markdown, OpsError, ReadRequest, ReadResponse, RemoveRequest,
-    RepinRequest, RestoreRequest, ReviseRequest, SearchRequest, SearchResponse,
-    SetAdrStatusRequest, Settings, WriteResponse,
+    HistoryResponse, Markdown, OpsError, ReadRequest, ReadResponse, RemoveRequest, RepinRequest,
+    RestoreRequest, ReviseRequest, SearchRequest, SearchResponse, SetAdrStatusRequest,
+    WriteResponse,
 };
 use rmcp::handler::server::tool::{schema_for_input, schema_for_output};
 use rmcp::model::{
@@ -29,6 +26,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::context::Global;
+
 const INSTRUCTIONS: &str = "\
 mcp-docs is this repository's working memory: Docs, ADRs and Journals kept outside git.
 Call `brief` first. Before editing a file, `search` with references_path. Record progress with
@@ -37,8 +36,8 @@ Call `brief` first. Before editing a file, `search` with references_path. Record
 const MARKDOWN: &str = "text/markdown";
 const ROOTS_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub async fn run(read_only: bool) -> anyhow::Result<()> {
-    let mut settings = Settings::new(std::env::current_dir()?, index_factory());
+pub async fn run(global: &Global, read_only: bool) -> anyhow::Result<()> {
+    let mut settings = global.settings()?;
     settings.read_only = read_only;
     let server = Server {
         engine: Engine::new(settings),
@@ -46,16 +45,6 @@ pub async fn run(read_only: bool) -> anyhow::Result<()> {
     };
     server.serve(stdio()).await?.waiting().await?;
     Ok(())
-}
-
-fn index_factory() -> IndexFactory {
-    Arc::new(|store, project| {
-        Box::pin(async move {
-            let path = SqliteIndex::default_path(store, &project)?;
-            let index: Arc<dyn Index> = Arc::new(SqliteIndex::open(path, project).await?);
-            Ok(index)
-        })
-    })
 }
 
 struct Server {

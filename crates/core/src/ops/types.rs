@@ -263,6 +263,80 @@ pub enum Operation {
     Restore,
 }
 
+// log, which only the CLI offers
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// 20 unless given, and at most 1000.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LogResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    /// Newest first.
+    pub changes: Vec<LogItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LogItem {
+    pub id: DocId,
+    /// kind/slug, as the Document is named now.
+    pub document: String,
+    #[serde(flatten)]
+    pub change: HistoryItem,
+}
+
+// export and the Index, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct ExportRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// The Change Log entry to show the Project as of. The latest unless given.
+    pub as_of: Option<Seq>,
+}
+
+/// The files of the Current View, or of what it was.
+#[derive(Debug, Clone)]
+pub struct Export {
+    pub meta: Meta,
+    pub files: Vec<ExportFile>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportFile {
+    /// Relative, with '/' between its parts: kind/slug.md, or one file per Journal Entry.
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IndexRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+}
+
+/// How far the Index has come.
+#[derive(Debug, Clone)]
+pub struct IndexState {
+    /// `as_of` is the Index's, which may be behind `head`.
+    pub meta: Meta,
+    /// The last Change Log entry of the Project.
+    pub head: Option<Seq>,
+    pub may_be_behind: bool,
+}
+
 // brief
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

@@ -778,6 +778,16 @@ async fn a_checkpoint_plus_the_tail_equals_a_full_replay() {
         again.apply(&entry).unwrap();
     }
     assert_eq!(again.to_checkpoint().unwrap(), bytes);
+    // An earlier state is the same whether or not a Checkpoint shortens the way to it.
+    let mut earlier = ProjectState::default();
+    for entry in fixture.store.entries_since(&id(), None, 8).await.unwrap() {
+        earlier.apply(&entry).unwrap();
+        assert_eq!(fresh.state_as_of(entry.seq).await.unwrap(), earlier);
+    }
+    assert!(matches!(
+        fresh.state_as_of(Seq(9)).await,
+        Err(ProjectError::MissingEntry(Seq(9)))
+    ));
 
     fixture
         .store

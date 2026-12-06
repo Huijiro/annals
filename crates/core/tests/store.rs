@@ -9,9 +9,11 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use jiff::Timestamp;
 use mcp_docs_core::change::{Author, Change, RevisionEnvelope};
+use mcp_docs_core::credentials::{CredentialsConfig, EnvCredentials, Host, StoreCredentials};
 use mcp_docs_core::store::{
-    AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ObjectBackend,
-    ProjectId, RevId, Seq, Store, StoreError, open_store,
+    Addressing, AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION,
+    ObjectBackend, ProjectId, RevId, S3Location, S3Settings, Seq, Store, StoreError, open_s3,
+    open_store, s3_objects,
 };
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
@@ -29,6 +31,75 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 enum Fixture {
     Memory(Arc<InMemory>),
     Folder(TempDir),
+    /// A fresh prefix in a MinIO bucket.
+    Minio(Minio),
+}
+
+struct Minio {
+    location: S3Location,
+    settings: S3Settings,
+}
+
+/// The server `scripts/test-minio.sh` starts, or any other S3 service named the same way.
+fn setting(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| {
+        panic!("{name} is not set. Run the MinIO tests with scripts/test-minio.sh")
+    })
+}
+
+impl Minio {
+    fn new() -> Self {
+        let url = format!(
+            "s3://{}/conformance/{}",
+            setting("MCP_DOCS_MINIO_BUCKET"),
+            Ulid::generate()
+        );
+        Self {
+            location: S3Location::parse(&url).unwrap(),
+            settings: S3Settings {
+                endpoint: Some(setting("MCP_DOCS_MINIO_ENDPOINT")),
+                region: Some("us-east-1".to_owned()),
+                addressing: Addressing::Path,
+            },
+        }
+    }
+
+    /// The credentials a User Config naming these environment variables would give.
+    fn credentials(&self, host: Host) -> Arc<StoreCredentials> {
+        let names = EnvCredentials {
+            access_key_id: "MCP_DOCS_MINIO_ACCESS_KEY".to_owned(),
+            secret_access_key: "MCP_DOCS_MINIO_SECRET_KEY".to_owned(),
+            session_token: None,
+        };
+        Arc::new(StoreCredentials::new(
+            CredentialsConfig::Env(names),
+            self.location.scope(),
+            "minio",
+            None,
+            Arc::new(host),
+        ))
+    }
+
+    async fn open(&self) -> ObjectBackend {
+        open_s3(
+            &self.location,
+            &self.settings,
+            self.credentials(Host::current()),
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    fn raw(&self) -> Arc<dyn ObjectStore> {
+        s3_objects(
+            &self.location,
+            &self.settings,
+            self.credentials(Host::current()),
+        )
+        .unwrap()
+    }
 }
 
 impl Fixture {
@@ -40,11 +111,16 @@ impl Fixture {
         Self::Folder(tempfile::tempdir().unwrap())
     }
 
+    fn minio() -> Self {
+        Self::Minio(Minio::new())
+    }
+
     /// Opens the same underlying Store each time.
     async fn open(&self) -> ObjectBackend {
         match self {
             Self::Memory(objects) => ObjectBackend::open(objects.clone(), "memory").await,
             Self::Folder(dir) => ObjectBackend::open_folder(dir.path().to_path_buf()).await,
+            Self::Minio(minio) => return minio.open().await,
         }
         .unwrap()
     }
@@ -54,6 +130,7 @@ impl Fixture {
         match self {
             Self::Memory(objects) => objects.clone(),
             Self::Folder(dir) => Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap()),
+            Self::Minio(minio) => minio.raw(),
         }
     }
 
@@ -416,7 +493,7 @@ async fn probe_succeeds(fixture: Fixture) {
     assert!(left.is_empty());
 }
 
-macro_rules! on_both_backends {
+macro_rules! on_every_backend {
     ($($name:ident),+ $(,)?) => {
         mod memory {
             $(
@@ -434,10 +511,19 @@ macro_rules! on_both_backends {
                 }
             )+
         }
+        mod minio {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                #[ignore = "needs MinIO: run scripts/test-minio.sh"]
+                async fn $name() {
+                    super::$name(super::Fixture::minio()).await;
+                }
+            )+
+        }
     };
 }
 
-on_both_backends!(
+on_every_backend!(
     marker_keeps_its_id,
     racing_creators_agree,
     newer_layout_is_read_only,
@@ -449,6 +535,44 @@ on_both_backends!(
     sweep_deletes_only_old_orphans,
     probe_succeeds,
 );
+
+#[tokio::test]
+#[ignore = "needs MinIO: run scripts/test-minio.sh"]
+async fn minio_refuses_wrong_credentials_and_read_only_opens_write_nothing() {
+    let minio = Minio::new();
+    let (location, settings) = (&minio.location, &minio.settings);
+    let good = minio.credentials(Host::current());
+    let absent = open_s3(location, settings, good.clone(), false)
+        .await
+        .unwrap();
+    assert!(absent.is_none());
+    let nothing: Vec<_> = futures::TryStreamExt::try_collect(minio.raw().list(None))
+        .await
+        .unwrap();
+    assert!(nothing.is_empty());
+
+    let created = minio.open().await;
+    let found = open_s3(location, settings, good, false).await.unwrap();
+    assert_eq!(found.unwrap().id(), created.id());
+
+    let mut host = Host::current();
+    host.vars.insert(
+        "MCP_DOCS_MINIO_SECRET_KEY".into(),
+        "THISISAVERYLONGANDVERYOBVIOUSTESTWRONGSECRET".into(),
+    );
+    let error = open_s3(location, settings, minio.credentials(host), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StoreError::AccessDenied(_)), "{error}");
+
+    let mut host = Host::current();
+    host.vars
+        .remove(std::ffi::OsStr::new("MCP_DOCS_MINIO_SECRET_KEY"));
+    let error = open_s3(location, settings, minio.credentials(host), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StoreError::Credentials(_)), "{error}");
+}
 
 #[tokio::test]
 async fn sweep_removes_old_staging_files() {

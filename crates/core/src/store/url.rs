@@ -11,7 +11,8 @@ use super::{ObjectBackend, Store};
 const RESERVED_SCHEMES: [&str; 4] = ["git+ssh", "git+https", "git+file", "mcp-docs+https"];
 
 /// Opens the Store at `url`, creating it if it does not exist yet: `file:///absolute`,
-/// `file://relative` (resolved against `base_dir`) or `memory://`.
+/// `file://relative` (resolved against `base_dir`) or `memory://`. An `s3://` Store also needs
+/// settings and credentials, so it is opened with [`open_s3`](super::open_s3).
 ///
 /// The path of a `file://` URL is taken literally, with no percent-decoding.
 pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn Store>> {
@@ -32,7 +33,8 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
         }
         "s3" => {
             return Err(StoreError::Unsupported(
-                "s3:// Stores are not available in this version yet; use a file:// Store"
+                "an s3:// Store needs the endpoint and credentials of its User Config entry; \
+                 add one with `mcp-docs store add`"
                     .to_owned(),
             ));
         }
@@ -41,7 +43,7 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
                 "{reserved}:// is reserved for a later version; use a file:// Store"
             )));
         }
-        _ => return Err(invalid("unknown scheme; use file:// or memory://")),
+        _ => return Err(invalid("unknown scheme; use file:// or s3://")),
     };
     Ok(Arc::new(backend))
 }

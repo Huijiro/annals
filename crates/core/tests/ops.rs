@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::GitRepo;
+use mcp_docs_core::credentials::Host;
 use mcp_docs_core::document::{AdrStatus, slugify};
 use mcp_docs_core::index::{Index, ScanIndex};
 use mcp_docs_core::ops::{
@@ -65,6 +66,7 @@ impl World {
 
     fn settings(&self, cwd: &Path) -> Settings {
         Settings {
+            host: Arc::new(Host::current()),
             cwd: cwd.to_owned(),
             config_path: Some(self.home.path().join("config.toml")),
             read_only: false,
@@ -340,7 +342,7 @@ async fn an_unusable_store_is_an_error_not_an_empty_result() {
         .search(&[], request(json!({})))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("not available"), "{error}");
+    assert!(error.to_string().contains("mcp-docs store add"), "{error}");
 }
 
 #[tokio::test]

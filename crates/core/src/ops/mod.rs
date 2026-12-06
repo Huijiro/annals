@@ -14,7 +14,7 @@ mod types;
 mod writes;
 
 pub use brief::BRIEF_LIMIT;
-pub use config::{ConfigError, PROJECT_CONFIG, ProjectConfig, StoreConfig, UserConfig};
+pub use config::{ConfigError, PROJECT_CONFIG, ProjectConfig, S3Target, StoreConfig, UserConfig};
 pub use engine::{Engine, IndexFactory, SYNC_INTERVAL, Settings};
 pub use error::OpsError;
 pub use markdown::Markdown;

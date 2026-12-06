@@ -129,7 +129,10 @@ impl From<ProjectError> for OpsError {
             | ProjectError::Contended(_)
             | ProjectError::NoIdentity(_) => "",
             ProjectError::Store(
-                StoreError::NewerLayout { .. } | StoreError::Unavailable { .. },
+                StoreError::NewerLayout { .. }
+                | StoreError::Unavailable { .. }
+                | StoreError::Credentials(_)
+                | StoreError::AccessDenied(_),
             )
             | ProjectError::Store(StoreError::NotFound(_)) => "",
             ProjectError::Store(_) | ProjectError::Replay(_) => ". Check the Store, then retry",

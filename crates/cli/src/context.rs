@@ -25,7 +25,9 @@ impl Global {
         if let Some(repo) = &self.repo {
             cwd.push(repo);
         }
-        Ok(Settings::new(cwd, index_factory()))
+        let mut settings = Settings::new(cwd, index_factory());
+        settings.skill_version = Some(crate::setup::skill::VERSION);
+        Ok(settings)
     }
 
     pub fn engine(&self) -> io::Result<Engine> {

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Fixture;
-use mcp_docs_git::{GitError, StatusKind};
+use mcp_docs_git::{GitError, Repo, StatusKind};
 
 fn leftovers(git_dir: &Path) -> Vec<String> {
     fs::read_dir(git_dir)
@@ -276,4 +276,68 @@ fn status_reports_each_kind() {
             entry("staged", StatusKind::Added),
         ]
     );
+}
+
+#[test]
+fn the_last_commit_of_a_file() {
+    let fixture = Fixture::committed();
+    let first = fixture.git(&["rev-parse", "HEAD"]);
+    fixture.write("README.md", "# Changed\n");
+    fixture.git(&["add", "README.md"]);
+    fixture.git(&[
+        "commit",
+        "--quiet",
+        "-m",
+        "second",
+        "--author=Original Writer <writer@example.invalid>",
+        "--date=2019-05-06T07:08:09Z",
+    ]);
+    let repo = fixture.repo();
+
+    let readme = repo.last_commit("README.md").unwrap().unwrap();
+    assert_eq!(readme.sha, fixture.git(&["rev-parse", "HEAD"]));
+    assert_eq!(readme.author.name, "Original Writer");
+    assert_eq!(readme.author.email, "writer@example.invalid");
+    assert_eq!(readme.at, 1_557_126_489);
+    assert_eq!(repo.last_commit("src/lib.rs").unwrap().unwrap().sha, first);
+    assert_eq!(repo.last_commit("nothing.md").unwrap(), None);
+
+    let empty = Fixture::empty();
+    empty.write("a.md", "a\n");
+    assert_eq!(empty.repo().last_commit("a.md").unwrap(), None);
+}
+
+#[test]
+fn files_are_listed_unless_ignored() {
+    let fixture = Fixture::committed();
+    fixture.write(".gitignore", "ignored.md\n");
+    fixture.write("src/new file.md", "new\n");
+    fixture.write("src/ignored.md", "ignored\n");
+    let repo: Repo = fixture.repo();
+
+    let listed = repo.list_files("src").unwrap();
+    let expected: Vec<PathBuf> = ["src/lib.rs", "src/nested/mod.rs", "src/new file.md"]
+        .map(PathBuf::from)
+        .into();
+    assert_eq!(listed, expected);
+    assert!(
+        repo.list_files("")
+            .unwrap()
+            .contains(&PathBuf::from("README.md"))
+    );
+}
+
+#[test]
+fn deleting_stages_what_git_tracks() {
+    let fixture = Fixture::committed();
+    fixture.write("README.md", "# Edited\n");
+    fixture.write("loose.md", "loose\n");
+    let repo = fixture.repo();
+
+    repo.delete_file("README.md").unwrap();
+    repo.delete_file("loose.md").unwrap();
+    assert!(!fixture.path.join("README.md").exists());
+    assert!(!fs::exists(fixture.path.join("loose.md")).unwrap());
+    assert_eq!(fixture.git(&["status", "--porcelain"]), "D  README.md");
+    assert!(repo.delete_file("loose.md").is_err());
 }

@@ -65,6 +65,8 @@ pub enum WarningCode {
     StoreDisappeared,
     /// The Revision to erase had already been erased.
     AlreadyErased,
+    /// A file that `import` was to remove is still there.
+    NotRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -649,4 +651,68 @@ pub struct WriteResponse {
     pub current_revision: RevId,
     /// The Repo References of the current Revision.
     pub references: Vec<ReferenceOutput>,
+}
+
+// import, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// Files and directories of the repository.
+    pub paths: Vec<String>,
+    /// Import everything as this Kind. Without it, ADRs are told apart from Docs.
+    pub kind: Option<Kind>,
+    /// Delete the imported files once everything is committed.
+    pub remove: bool,
+    /// Only say what would be done.
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub dry_run: bool,
+    /// In the order they are written.
+    pub documents: Vec<ImportItem>,
+    pub skipped: Vec<SkippedSource>,
+    /// The files deleted by `--remove`; on a dry run, those it would delete.
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportItem {
+    /// The file, relative to the repository root.
+    pub source: String,
+    pub kind: Kind,
+    /// As kind/slug.
+    pub document: String,
+    pub title: String,
+    /// ADRs only.
+    pub status: Option<AdrStatus>,
+    pub aliases: Vec<Slug>,
+    /// As kind/slug.
+    pub supersedes: Option<String>,
+    /// The links of the body that were rewritten.
+    pub links: Vec<RewrittenLink>,
+    /// What could not be carried over as it stood.
+    pub notes: Vec<String>,
+    /// Null on a dry run, as is `committed`.
+    pub id: Option<DocId>,
+    pub committed: Option<Seq>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RewrittenLink {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedSource {
+    pub source: String,
+    pub reason: String,
+    /// The Document that already holds it, as kind/slug.
+    pub document: Option<String>,
 }

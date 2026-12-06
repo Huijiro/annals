@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use super::staleness::stale_paths;
 use super::types::{
-    BriefResponse, HistoryItem, HistoryResponse, LogResponse, Meta, MoveResponse, Operation,
-    ReadResponse, SearchResponse, StalenessCounts, WriteResponse,
+    BriefResponse, HistoryItem, HistoryResponse, ImportResponse, LogResponse, Meta, MoveResponse,
+    Operation, ReadResponse, SearchResponse, StalenessCounts, WriteResponse,
 };
 
 pub trait Markdown {
@@ -258,6 +258,73 @@ impl Markdown for WriteResponse {
             let _ = write!(text, "\nErased Revision {erased}: its content is destroyed");
         }
         let _ = writeln!(text, "\nCurrent Revision: {}", self.current_revision);
+        text
+    }
+}
+
+impl Markdown for ImportResponse {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
+        let mut text = format!(
+            "{}\n\n{} {} file(s){}\n",
+            header(&self.meta),
+            if self.dry_run {
+                "Would import"
+            } else {
+                "Imported"
+            },
+            self.documents.len(),
+            if self.dry_run {
+                ". Nothing was written"
+            } else {
+                ""
+            }
+        );
+        // Writing to a String cannot fail.
+        for item in &self.documents {
+            let _ = write!(
+                text,
+                "\n- {} → {} \"{}\"",
+                item.source, item.document, item.title
+            );
+            if let Some(status) = item.status {
+                let _ = write!(text, " [{status}]");
+            }
+            for alias in &item.aliases {
+                let _ = write!(text, " · alias {alias}");
+            }
+            if let Some(older) = &item.supersedes {
+                let _ = write!(text, " · supersedes {older}");
+            }
+            for link in &item.links {
+                let _ = write!(text, "\n  - link {} → {}", link.from, link.to);
+            }
+            for note in &item.notes {
+                let _ = write!(text, "\n  - note: {note}");
+            }
+        }
+        if !self.skipped.is_empty() {
+            text.push_str("\n\nSkipped:\n");
+            for skipped in &self.skipped {
+                let _ = write!(text, "\n- {}: {}", skipped.source, skipped.reason);
+            }
+        }
+        if !self.removed.is_empty() {
+            let _ = write!(
+                text,
+                "\n\n{}: {}",
+                if self.dry_run {
+                    "Would remove"
+                } else {
+                    "Removed, for you to commit"
+                },
+                self.removed.join(", ")
+            );
+        }
+        text.push('\n');
         text
     }
 }

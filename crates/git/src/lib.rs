@@ -3,6 +3,7 @@
 
 mod content;
 mod error;
+mod files;
 mod history;
 mod remote;
 mod repo;
@@ -10,5 +11,6 @@ mod run;
 
 pub use content::{StatusEntry, StatusKind};
 pub use error::GitError;
+pub use files::FileCommit;
 pub use remote::normalize_remote;
 pub use repo::{Identity, Repo};

@@ -6,6 +6,7 @@ mod config;
 mod edit;
 mod engine;
 mod error;
+mod import;
 mod markdown;
 mod queries;
 mod relocate;

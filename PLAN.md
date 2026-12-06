@@ -16,7 +16,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 8. S3 backend and credentials
 - [ ] 9. Setup, skill and hooks (try on an Oz worktree)
 - [x] 10. Removal, Erasure and sweep
-- [ ] 11. `move` and `import`
+- [x] 11. `move` and `import`
 - [ ] 12. Release
 
 ## Decisions log
@@ -41,6 +41,11 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-05: The Change Log operation is `erased` (`doc`, `rev`, optional `reason`), with the entry format still 1: an older binary halts at the unknown operation, and only there (ADR 0009). Checkpoints mark erased Revisions, so an older binary rejects such a Checkpoint, replays the log and halts too.
 - 2026-12-05: Reading an erased Revision is an answer, not an error: an empty body plus `erased` (entry, who, when, reason), so that an erased frozen ADR still gives its `current_revision`. Running `erase` again adds no entry and deletes again, which finishes an erasure that failed after its commit. Sweep also deletes an erased object that is still there once it is 24 hours old.
 - 2026-12-05: Sweep covers every Project of a Store, found by listing `projects/`. The automatic one runs when a process first opens a Store, at most daily per Store, noted by the modification time of `~/.cache/mcp-docs/sweep/<store-id>`. A Project whose log halts is not swept. Restoring by Slug now means the removed Document that had it, even when a live one has taken it.
+- 2026-12-05: Step 11, `move`. The target's log is an exact prefix of the source's (checked entry by entry, never overwritten), and `moved` takes the next number under create-only, so a concurrent writer either lands before it (the tail is copied again and the handover retried) or loses and halts. Order: copy and verify, handover, `--remove-source`, Index, User Config last; any interruption is finished by running the same command, and after the handover a re-run only verifies, so a later erasure in the new Store is never undone. Erased Revisions are never copied. Verification compares bytes, not hashes. A Project cannot move back into a Store it left.
+- 2026-12-05: `--remove-source` keeps the source's Store marker and its whole Change Log (`moved` included) and deletes everything else of the Project: Revisions, orphans, Checkpoints, Current View, staging files. Stale clients read history, but bodies and search answer with the moved message. New Store trait method `remove_content`; it only deletes keys of the exact shape of those objects, so a Project id nested in another's folder is untouched.
+- 2026-12-05: The Change Log gained `moved` (a halting unknown op for older binaries), `aliases` on Create and `imported` in the envelope (`path`, `commit`, `hash`; the issue's `imported: true` carries these). ENTRY_FORMAT stays 1 (ADR 0009); the first two only break older binaries at entries that use them.
+- 2026-12-05: Step 11, `import`. `--kind journal` is supported too (issue #20: a file only becomes a Journal when asked). An ADR's own date overrides the commit time in the envelope (the issue says git history is "the only record available"; a stated date is a better one). ADRs with no status import as proposed with a note, because accepted would freeze them; this repo's own ADRs are such. Source frontmatter is consumed only for what the Document says (title, tags, slug, a status that is exactly one of ours, a day); anything else stays in the body as a `~~~yaml` block, so nothing is lost. The ADR's body keeps its Status and Date lines.
+- 2026-12-05: Import is incremental, not transactional: documents are committed one by one in dependency order, an error reports how many were committed and removes nothing, and running it again continues (committed files are skipped by path and hash, and supersede links to them are recorded). `--dry-run` never opens a missing Store (its Store ID is empty then).
 
 ## Follow-ups
 
@@ -51,6 +56,9 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
 - Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports; the user docs (step 12) must say so.
 - The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
+- `move` without `--remove-source` leaves a copy that later erasures in the new Store do not reach; remap the Project to the old Store and run `move --to <new> --remove-source` to finish. Moved Projects are still swept in the old Store.
+- Older binaries halt at `moved`, at Create entries with aliases and at imported envelopes; the release notes (step 12) should say that sharing a Store with older clients means not using `move` or `import`.
+- `import` does not follow renames when finding a file's author, and does not rewrite `<a href>` HTML links or wiki links.
 
 ## Open questions
 

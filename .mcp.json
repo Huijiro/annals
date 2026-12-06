@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "mcp-docs": {
+      "type": "stdio",
+      "command": "mcp-docs",
+      "args": [
+        "serve"
+      ],
+      "env": {}
+    }
+  }
+}

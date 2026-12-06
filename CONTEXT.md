@@ -108,6 +108,14 @@ _Avoid_: drift, outdatedness
 Explicitly recording new Pins for a Document's Repo References as a new Revision with an unchanged body. Allowed on accepted ADRs; never on Journal Entries.
 _Avoid_: refresh, update refs
 
+**Removal**:
+Hiding a Document from search, the Brief and the Current View through a Change Log entry, keeping its history. A Restore undoes it.
+_Avoid_: delete, archive
+
+**Erasure**:
+Destroying one Revision's content, done by a human from the CLI, leaving only a record in the Change Log that the erasure happened. Unlike Removal, it cannot be undone.
+_Avoid_: delete, purge, redact
+
 ### Use
 
 **Brief**:

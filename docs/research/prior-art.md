@@ -1,6 +1,6 @@
 # Prior art: agent memory and docs-as-memory tools
 
-Research for [Prior art for agent memory and docs-as-memory tools (#3)](https://github.com/Huijiro/mcp-docs/issues/3). Surveyed 2026-12-05.
+Research for [Prior art for agent memory and docs-as-memory tools (#3)](https://github.com/Huijiro/annals/issues/3). Surveyed 2026-12-05.
 
 ## Method and limits
 

@@ -1,0 +1,24 @@
+# Maintainer: Gabriel Rodrigues
+pkgname=annals-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Repo-linked working memory for coding agents, stored outside git (prebuilt binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Huijiro/annals'
+license=('MIT' 'Apache-2.0')
+provides=('annals')
+conflicts=('annals')
+# dist names the archives after the Rust target and puts everything in a folder of that name.
+_release="$url/releases/download/v$pkgver"
+source_x86_64=("annals-$pkgver-x86_64.tar.xz::$_release/annals-x86_64-unknown-linux-musl.tar.xz")
+source_aarch64=("annals-$pkgver-aarch64.tar.xz::$_release/annals-aarch64-unknown-linux-musl.tar.xz")
+# Filled in by update.sh once a release exists.
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  cd "$srcdir/annals-$CARCH-unknown-linux-musl"
+  install -Dm755 annals "$pkgdir/usr/bin/annals"
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

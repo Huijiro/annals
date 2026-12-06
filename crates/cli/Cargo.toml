@@ -1,0 +1,40 @@
+[package]
+name = "annals"
+description = "Repo-linked working memory for coding agents, stored outside git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "annals"
+path = "src/main.rs"
+
+[dependencies]
+annals-core.workspace = true
+annals-git.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+# Names the Index file that `index rebuild` sets aside.
+jiff.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+# `preserve_order` keeps a user's `.mcp.json` in their order when a server is added to it.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# The files `$EDITOR` works on: unpredictably named, private, and kept when a write fails.
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The terminal's size, to page only what does not fit.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

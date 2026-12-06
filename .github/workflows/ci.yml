@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v1-build]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  # Spec §16 step 1: every release target must build, to settle the aws-lc-rs native build early.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, tool: zigbuild }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, tool: zigbuild }
+          - { target: x86_64-apple-darwin, os: macos-latest, tool: cargo }
+          - { target: aarch64-apple-darwin, os: macos-latest, tool: cargo }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, tool: cargo }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - if: matrix.tool == 'zigbuild'
+        run: |
+          pip install ziglang
+          cargo install --locked cargo-zigbuild
+          cargo zigbuild --release --target ${{ matrix.target }} -p annals
+      - if: matrix.tool == 'cargo'
+        run: cargo build --release --target ${{ matrix.target }} -p annals
+      - if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: target/${{ matrix.target }}/release/annals --version

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "annals": {
+      "type": "stdio",
+      "command": "annals",
+      "args": [
+        "serve"
+      ],
+      "env": {}
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Issue tracker
 
-Project work for this repository lives in **GitHub Issues on `Huijiro/mcp-docs`** (private). Use the `gh` CLI. Always pass `--repo Huijiro/mcp-docs` (or `-R`) so writes never land in another repo.
+Project work for this repository lives in **GitHub Issues on `Huijiro/annals`** (private). Use the `gh` CLI. Always pass `--repo Huijiro/annals` (or `-R`) so writes never land in another repo.
 
 If `gh` fails with an auth error, stop and ask the user to restore access. Do not retry with another auth method.
 
@@ -8,14 +8,14 @@ If `gh` fails with an auth error, stop and ask the user to restore access. Do no
 
 Use `--body-file <file>` (or a quoted heredoc) for multiline Markdown.
 
-- Create: `gh issue create -R Huijiro/mcp-docs --title "..." --body-file <file> --label "..."`
-- Read: `gh issue view <number> -R Huijiro/mcp-docs --comments`
-- Search: `gh issue list -R Huijiro/mcp-docs --state open --json number,title,labels,assignees`
-- Update body: `gh issue edit <number> -R Huijiro/mcp-docs --body-file <file>`
-- Comment: `gh issue comment <number> -R Huijiro/mcp-docs --body-file <file>`
-- Label: `gh issue edit <number> -R Huijiro/mcp-docs --add-label "..."` / `--remove-label "..."`
-- Claim: `gh issue edit <number> -R Huijiro/mcp-docs --add-assignee @me`
-- Close: post the resolution comment first, then `gh issue close <number> -R Huijiro/mcp-docs`
+- Create: `gh issue create -R Huijiro/annals --title "..." --body-file <file> --label "..."`
+- Read: `gh issue view <number> -R Huijiro/annals --comments`
+- Search: `gh issue list -R Huijiro/annals --state open --json number,title,labels,assignees`
+- Update body: `gh issue edit <number> -R Huijiro/annals --body-file <file>`
+- Comment: `gh issue comment <number> -R Huijiro/annals --body-file <file>`
+- Label: `gh issue edit <number> -R Huijiro/annals --add-label "..."` / `--remove-label "..."`
+- Claim: `gh issue edit <number> -R Huijiro/annals --add-assignee @me`
+- Close: post the resolution comment first, then `gh issue close <number> -R Huijiro/annals`
 
 ## Wayfinding operations
 
@@ -24,10 +24,10 @@ Native sub-issues and issue dependencies are available. Verified via GraphQL int
 GraphQL mutations take node IDs, not numbers. Get one with:
 
 ```sh
-gh issue view <number> -R Huijiro/mcp-docs --json id --jq .id
+gh issue view <number> -R Huijiro/annals --json id --jq .id
 ```
 
-- **Map:** one issue labelled `wayfinder:map`. Find it with `gh issue list -R Huijiro/mcp-docs --label wayfinder:map --state all`.
+- **Map:** one issue labelled `wayfinder:map`. Find it with `gh issue list -R Huijiro/annals --label wayfinder:map --state all`.
 - **Child ticket:** a native sub-issue of the map, labelled `wayfinder:<type>` (`research`, `prototype`, `grilling`, `task`). Attach after creating:
 
   ```sh
@@ -45,7 +45,7 @@ gh issue view <number> -R Huijiro/mcp-docs --json id --jq .id
 - **Frontier:** open sub-issues of the map with no assignee and no open blockers, in sub-issue order:
 
   ```sh
-  gh api graphql -f query='query($n:Int!){ repository(owner:"Huijiro",name:"mcp-docs"){ issue(number:$n){ subIssues(first:100){ nodes{ number title state assignees(first:1){totalCount} blockedBy(first:20){ nodes{ state } } } } } } }' -F n=<MAP_NUMBER> \
+  gh api graphql -f query='query($n:Int!){ repository(owner:"Huijiro",name:"annals"){ issue(number:$n){ subIssues(first:100){ nodes{ number title state assignees(first:1){totalCount} blockedBy(first:20){ nodes{ state } } } } } } }' -F n=<MAP_NUMBER> \
     --jq '.data.repository.issue.subIssues.nodes[] | select(.state=="OPEN" and .assignees.totalCount==0 and ([.blockedBy.nodes[] | select(.state=="OPEN")] | length)==0) | "#\(.number) \(.title)"'
   ```
 

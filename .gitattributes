@@ -1,0 +1,2 @@
+# The skill is compiled into the binary and hashed, so it must not be converted on checkout.
+crates/cli/skill/** text eol=lf

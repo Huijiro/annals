@@ -181,19 +181,23 @@ impl Session {
             }
         };
         if let Some(halt) = found.halt {
-            self.warn(Warning::new(
-                WarningCode::Halted,
-                format!(
-                    "showing the Project as of before Change Log entry {}, which this mcp-docs \
-                     cannot understand ({}). Writes are refused until you upgrade mcp-docs",
-                    halt.seq, halt.reason
-                ),
-            ));
+            self.halted(&halt);
         }
         if found.may_be_behind {
             self.may_be_behind();
         }
         Ok(caught_up)
+    }
+
+    pub fn halted(&mut self, halt: &Halt) {
+        self.warn(Warning::new(
+            WarningCode::Halted,
+            format!(
+                "showing the Project as of before Change Log entry {}, which this mcp-docs \
+                 cannot understand ({}). Writes are refused until you upgrade mcp-docs",
+                halt.seq, halt.reason
+            ),
+        ));
     }
 
     pub fn may_be_behind(&mut self) {

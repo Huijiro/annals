@@ -305,27 +305,7 @@ impl Project {
         id: ProjectId,
         capabilities: Option<Capabilities>,
     ) -> Result<Self> {
-        let mut state = ProjectState::default();
-        let mut open_warning = None;
-        if let Some(&seq) = store.checkpoints(&id).await?.last()
-            && let Some(bytes) = store.checkpoint(&id, seq).await?
-        {
-            let loaded = ProjectState::from_checkpoint(&bytes).and_then(|loaded| {
-                if loaded.head() == Some(seq) {
-                    Ok(loaded)
-                } else {
-                    Err(CheckpointError::Invalid(
-                        "it describes a different entry".to_owned(),
-                    ))
-                }
-            });
-            match loaded {
-                Ok(loaded) => state = loaded,
-                Err(reason) => {
-                    open_warning = Some(Warning::UnusableCheckpoint { seq, reason });
-                }
-            }
-        }
+        let (state, open_warning) = checkpointed(store.as_ref(), &id, None).await?;
         let project = Self {
             store,
             id,
@@ -369,6 +349,27 @@ impl Project {
             Ok(_) => Ok(None),
             Err(ProjectError::Halted { seq, reason }) => Ok(Some(Halt { seq, reason })),
             Err(error) => Err(error),
+        }
+    }
+
+    /// The state as it was once entry `seq` was committed. Fails when the log does not
+    /// reach that far.
+    pub async fn state_as_of(&self, seq: Seq) -> Result<ProjectState> {
+        let (mut state, _) = checkpointed(self.store.as_ref(), &self.id, Some(seq)).await?;
+        loop {
+            let behind = seq.0.saturating_sub(state.head().map_or(0, |head| head.0));
+            if behind == 0 {
+                return Ok(state);
+            }
+            let limit = usize::try_from(behind).map_or(SYNC_BATCH, |behind| behind.min(SYNC_BATCH));
+            let entries = self
+                .store
+                .entries_since(&self.id, state.head(), limit)
+                .await?;
+            if entries.is_empty() {
+                return Err(ProjectError::MissingEntry(seq));
+            }
+            replay(&mut state, &entries)?;
         }
     }
 
@@ -721,15 +722,34 @@ impl Project {
         revision: Option<RevId>,
         repo: Option<&Repo>,
     ) -> Result<Reading> {
-        let (document, superseded_by, as_of) = {
-            let state = self.state.lock().await;
-            let document = state.resolve(target)?.clone();
-            let superseded_by = state.superseded_by(document.id);
-            let as_of = state.head().ok_or_else(|| Rejection::NotFound {
-                what: format!("Document {target}"),
-            })?;
-            (document, superseded_by, as_of)
-        };
+        let found = Found::in_state(&*self.state.lock().await, target)?;
+        self.reading(found, revision, repo).await
+    }
+
+    /// [`Project::read_synced`] as of another state, such as one from
+    /// [`Project::state_as_of`].
+    pub async fn read_in(
+        &self,
+        state: &ProjectState,
+        target: &DocRef,
+        revision: Option<RevId>,
+        repo: Option<&Repo>,
+    ) -> Result<Reading> {
+        let found = Found::in_state(state, target)?;
+        self.reading(found, revision, repo).await
+    }
+
+    async fn reading(
+        &self,
+        found: Found,
+        revision: Option<RevId>,
+        repo: Option<&Repo>,
+    ) -> Result<Reading> {
+        let Found {
+            document,
+            superseded_by,
+            as_of,
+        } = found;
         let rev = revision.unwrap_or(document.current);
         let record = document.revision(rev).ok_or_else(|| Rejection::NotFound {
             what: format!("Revision {rev} of Document {}", document.id),
@@ -852,22 +872,41 @@ impl Project {
         let puts: Vec<_> = new
             .into_iter()
             .filter(|(path, _)| document.kind != Kind::Journal || !old.contains_key(path))
-            .map(|(path, rev)| self.render_view(document, path, rev))
+            .map(|(path, rev)| self.view_file(document, path, rev))
             .collect();
-        let puts: Vec<CurrentViewChange> = futures::stream::iter(puts)
+        let puts: Vec<(String, String)> = futures::stream::iter(puts)
             .buffered(CONCURRENT_READS)
             .try_collect()
             .await?;
-        changes.extend(puts);
+        changes.extend(puts.into_iter().map(|(path, text)| CurrentViewChange::Put {
+            path,
+            bytes: text.into(),
+        }));
         Ok(self.store.write_current_view(&self.id, &changes).await?)
     }
 
-    async fn render_view(
+    /// Every file of the Current View as `state` has it: its path and its Markdown.
+    pub async fn view(&self, state: &ProjectState) -> Result<Vec<(String, String)>> {
+        let files: Vec<_> = state
+            .documents()
+            .flat_map(|document| {
+                view_files(document)
+                    .into_iter()
+                    .map(move |(path, rev)| self.view_file(document, path, rev))
+            })
+            .collect();
+        futures::stream::iter(files)
+            .buffered(CONCURRENT_READS)
+            .try_collect()
+            .await
+    }
+
+    async fn view_file(
         &self,
         document: &Document,
         path: String,
         rev: RevId,
-    ) -> Result<CurrentViewChange> {
+    ) -> Result<(String, String)> {
         let text = if document.kind == Kind::Journal {
             self.revision_file::<EntryFrontmatter>(document.id, rev)
                 .await?
@@ -879,9 +918,64 @@ impl Project {
             }
             .to_markdown()?
         };
-        Ok(CurrentViewChange::Put {
-            path,
-            bytes: text.into(),
+        Ok((path, text))
+    }
+}
+
+/// The state the newest usable Checkpoint holds, no later than `limit` if one is given, or
+/// the empty state.
+async fn checkpointed(
+    store: &dyn Store,
+    id: &ProjectId,
+    limit: Option<Seq>,
+) -> Result<(ProjectState, Option<Warning>)> {
+    let newest = store
+        .checkpoints(id)
+        .await?
+        .into_iter()
+        .rfind(|&seq| limit.is_none_or(|limit| seq <= limit));
+    let Some(seq) = newest else {
+        return Ok((ProjectState::default(), None));
+    };
+    let Some(bytes) = store.checkpoint(id, seq).await? else {
+        return Ok((ProjectState::default(), None));
+    };
+    let loaded = ProjectState::from_checkpoint(&bytes).and_then(|loaded| {
+        if loaded.head() == Some(seq) {
+            Ok(loaded)
+        } else {
+            Err(CheckpointError::Invalid(
+                "it describes a different entry".to_owned(),
+            ))
+        }
+    });
+    Ok(match loaded {
+        Ok(loaded) => (loaded, None),
+        Err(reason) => (
+            ProjectState::default(),
+            Some(Warning::UnusableCheckpoint { seq, reason }),
+        ),
+    })
+}
+
+/// A Document as one state of the Project has it.
+struct Found {
+    document: Document,
+    superseded_by: Vec<DocId>,
+    as_of: Seq,
+}
+
+impl Found {
+    fn in_state(state: &ProjectState, target: &DocRef) -> Result<Self> {
+        let document = state.resolve(target)?.clone();
+        let superseded_by = state.superseded_by(document.id);
+        let as_of = state.head().ok_or_else(|| Rejection::NotFound {
+            what: format!("Document {target}"),
+        })?;
+        Ok(Self {
+            document,
+            superseded_by,
+            as_of,
         })
     }
 }

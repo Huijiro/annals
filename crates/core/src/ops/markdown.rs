@@ -5,12 +5,19 @@ use std::fmt::Write as _;
 
 use super::staleness::stale_paths;
 use super::types::{
-    BriefResponse, HistoryResponse, Meta, Operation, ReadResponse, SearchResponse, StalenessCounts,
-    WriteResponse,
+    BriefResponse, HistoryItem, HistoryResponse, LogResponse, Meta, Operation, ReadResponse,
+    SearchResponse, StalenessCounts, WriteResponse,
 };
 
 pub trait Markdown {
-    fn markdown(&self) -> String;
+    fn meta(&self) -> &Meta;
+
+    /// Everything but the warnings, for a caller that shows those somewhere else.
+    fn content(&self) -> String;
+
+    fn markdown(&self) -> String {
+        with_warnings(self.content(), self.meta())
+    }
 }
 
 fn header(meta: &Meta) -> String {
@@ -50,8 +57,44 @@ fn staleness(counts: StalenessCounts) -> String {
     }
 }
 
+/// One change on one line. `document` names what changed, where that is not already said.
+fn change(item: &HistoryItem, document: Option<&str>) -> String {
+    let operation = match item.operation {
+        Operation::Create => "create",
+        Operation::Revise => "revise",
+        Operation::AppendJournal => "append",
+        Operation::SetAdrStatus => "status",
+        Operation::Repin => "repin",
+        Operation::Remove => "remove",
+        Operation::Restore => "restore",
+    };
+    let mut text = format!("entry {} · {operation}", item.seq);
+    if let Some(document) = document {
+        let _ = write!(text, " {document}");
+    }
+    let _ = write!(
+        text,
+        " by {} at {:.0}",
+        item.envelope.author.name, item.envelope.at
+    );
+    if let Some(branch) = &item.envelope.branch {
+        let _ = write!(text, " on {branch}");
+    }
+    if let Some(revision) = item.revision {
+        let _ = write!(text, " · revision {revision}");
+    }
+    if let Some(detail) = &item.detail {
+        let _ = write!(text, " · {detail}");
+    }
+    text
+}
+
 impl Markdown for SearchResponse {
-    fn markdown(&self) -> String {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
         let mut text = format!("{}\n\n", header(&self.meta));
         if self.results.is_empty() {
             text.push_str("Nothing found.\n");
@@ -78,12 +121,16 @@ impl Markdown for SearchResponse {
         if let Some(cursor) = &self.next_cursor {
             let _ = writeln!(text, "\nMore results: pass cursor {cursor:?}.");
         }
-        with_warnings(text, &self.meta)
+        text
     }
 }
 
 impl Markdown for ReadResponse {
-    fn markdown(&self) -> String {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
         let mut text = format!(
             "{}\n\n# {}\n\n{} · id {}\nRevision {}",
             header(&self.meta),
@@ -115,54 +162,63 @@ impl Markdown for ReadResponse {
             let _ = write!(text, "\nStale references: {paths}");
         }
         let _ = write!(text, "\n\n---\n\n{}\n", self.body.trim_end());
-        with_warnings(text, &self.meta)
+        text
     }
 }
 
 impl Markdown for HistoryResponse {
-    fn markdown(&self) -> String {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
         let mut text = format!("{}\n\n{}\n\n", header(&self.meta), self.document);
         for item in &self.changes {
-            let operation = match item.operation {
-                Operation::Create => "create",
-                Operation::Revise => "revise",
-                Operation::AppendJournal => "append",
-                Operation::SetAdrStatus => "status",
-                Operation::Repin => "repin",
-                Operation::Remove => "remove",
-                Operation::Restore => "restore",
-            };
-            let _ = write!(
-                text,
-                "- entry {} · {operation} by {} at {:.0}",
-                item.seq, item.envelope.author.name, item.envelope.at
-            );
-            if let Some(branch) = &item.envelope.branch {
-                let _ = write!(text, " on {branch}");
-            }
-            if let Some(revision) = item.revision {
-                let _ = write!(text, " · revision {revision}");
-            }
-            if let Some(detail) = &item.detail {
-                let _ = write!(text, " · {detail}");
-            }
-            text.push('\n');
+            let _ = writeln!(text, "- {}", change(item, None));
         }
         if let Some(cursor) = &self.next_cursor {
             let _ = writeln!(text, "\nOlder changes: pass cursor {cursor:?}.");
         }
-        with_warnings(text, &self.meta)
+        text
+    }
+}
+
+impl Markdown for LogResponse {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
+        let mut text = format!("{}\n\n", header(&self.meta));
+        if self.changes.is_empty() {
+            text.push_str("Nothing in the Change Log yet.\n");
+        }
+        for item in &self.changes {
+            let _ = writeln!(text, "- {}", change(&item.change, Some(&item.document)));
+        }
+        if let Some(cursor) = &self.next_cursor {
+            let _ = writeln!(text, "\nOlder changes: pass cursor {cursor:?}.");
+        }
+        text
     }
 }
 
 impl Markdown for BriefResponse {
-    fn markdown(&self) -> String {
-        with_warnings(self.brief.clone(), &self.meta)
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
+        self.brief.clone()
     }
 }
 
 impl Markdown for WriteResponse {
-    fn markdown(&self) -> String {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
         let mut text = format!(
             "{}\n\nCommitted entry {}: {} (id {})",
             header(&self.meta),
@@ -177,6 +233,6 @@ impl Markdown for WriteResponse {
             text.push_str(" · removed");
         }
         let _ = writeln!(text, "\nCurrent Revision: {}", self.current_revision);
-        with_warnings(text, &self.meta)
+        text
     }
 }

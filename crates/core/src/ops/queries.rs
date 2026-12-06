@@ -11,7 +11,7 @@ use serde::Serialize;
 use ulid::Ulid;
 
 use super::engine::{Engine, Session};
-use super::staleness::{Judged, is_stale, stale_warning};
+use super::staleness::{Judged, is_stale, stale_warning, tracks_staleness};
 use super::types::{
     Export, ExportFile, ExportRequest, FrontmatterOutput, HistoryItem, HistoryRequest,
     HistoryResponse, IndexRequest, IndexState, LogItem, LogRequest, LogResponse, Operation,
@@ -186,7 +186,7 @@ impl Session {
             .collect();
         let document = reading.document;
         let name = name_of(&document);
-        if let Some(warning) = stale_warning(&name, &references) {
+        if let Some(warning) = stale_warning(document.kind, &name, &references) {
             self.warn(warning);
         }
         ReadResponse {
@@ -277,7 +277,9 @@ impl Engine {
             .into_iter()
             .map(|hit| {
                 let document = format!("{}/{}", hit.kind, hit.slug);
-                if let Some(warning) = stale_warning(&document, &judged.references(&hit.pins)) {
+                if let Some(warning) =
+                    stale_warning(hit.kind, &document, &judged.references(&hit.pins))
+                {
                     session.warn(warning);
                 }
                 SearchRow {
@@ -495,7 +497,9 @@ impl Engine {
             .collect();
         let name = name_of(&document);
         let judged = Judged::new(&session.repo, &document.pins).await?;
-        if let Some(warning) = stale_warning(&name, &judged.references(&document.pins)) {
+        if let Some(warning) =
+            stale_warning(document.kind, &name, &judged.references(&document.pins))
+        {
             session.warn(warning);
         }
         Ok(HistoryResponse {
@@ -622,7 +626,7 @@ impl Engine {
     }
 }
 
-/// Documents with a Repo Reference whose current Pin is stale.
+/// Documents with a Repo Reference whose current Pin is stale. Journals never count.
 pub(super) async fn stale_documents(
     repo: &Repo,
     state: &ProjectState,
@@ -632,6 +636,7 @@ pub(super) async fn stale_documents(
         state
             .documents()
             .filter(move |document| include_removed || document.removed.is_none())
+            .filter(|document| tracks_staleness(document.kind))
     };
     let judged = Judged::new(repo, candidates().flat_map(|document| &document.pins)).await?;
     Ok(candidates()

@@ -107,7 +107,7 @@ impl Engine {
                 Vec::new()
             }
         };
-        if let Some(warning) = stale_warning(&name, &references) {
+        if let Some(warning) = stale_warning(document.kind, &name, &references) {
             session.warn(warning);
         }
         Ok(WriteResponse {

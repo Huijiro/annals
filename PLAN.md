@@ -30,6 +30,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: `crates/core/src/index/mod.rs` fixes the `Index` trait and search types so that steps 5 and 6 can run in parallel.
 - 2026-12-06: `IndexFactory` is async, because opening SQLite retries. `serve` uses `SqliteIndex` at `~/.cache/mcp-docs/index/<store>/<project>.db`. rmcp roots are requested only when the client offers them (5 s timeout).
 - 2026-12-06: CLI. `index rebuild` empties the Index inside the database, and only a file that is no database is renamed aside. `adr status` has no `--superseded-by`: supersede is recorded only on the newer ADR (ADR 0003), so it is `new adr --supersedes`.
+- 2026-12-06: Journal Entries are never reported stale (found dogfooding: a Journal can't be re-pinned, so its warning could never be cleared). Spec §4 updated.
 
 ## Follow-ups
 

@@ -9,7 +9,7 @@ use mcp_docs_git::Repo;
 use super::Result;
 use super::engine::Engine;
 use super::queries::name_of;
-use super::staleness::{Judged, stale_paths};
+use super::staleness::{Judged, stale_paths, tracks_staleness};
 use super::types::{BriefRequest, BriefResponse, Counts, Warning, WarningCode};
 use crate::document::{AdrStatus, DocRef, Kind, slugify};
 use crate::state::{Document, ProjectState};
@@ -92,6 +92,7 @@ impl Engine {
         let stale: Vec<String> = live
             .iter()
             .filter(|document| state.superseded_by(document.id).is_empty())
+            .filter(|document| tracks_staleness(document.kind))
             .filter_map(|document| {
                 let references = judged.references(&document.pins);
                 let paths = stale_paths(

@@ -976,6 +976,32 @@ async fn staleness_is_reported_once_a_referenced_file_changes() {
 }
 
 #[tokio::test]
+async fn journal_entries_are_never_reported_stale() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let entry = append(&engine, "Touched <repo:src/auth.rs>").await;
+    let journal = entry.document.clone();
+    world.git.write("src/auth.rs", "changed\n");
+
+    // The Pin is still judged, so a reader can see the drift...
+    let shown = read(&engine, &journal).await;
+    assert_eq!(shown.references[0].staleness, Staleness::Changed);
+    // ...but nothing warns about it, since a Journal Entry cannot be re-pinned.
+    assert!(shown.meta.warnings.is_empty(), "{:?}", shown.meta);
+    assert!(
+        search(&engine, json!({"stale_only": true}))
+            .await
+            .results
+            .is_empty()
+    );
+    let brief = engine.brief(&[], request(json!({}))).await.unwrap();
+    assert_eq!(brief.counts.stale, 0);
+    assert!(brief.meta.warnings.is_empty(), "{:?}", brief.meta);
+    let next = append(&engine, "Again <repo:src/auth.rs>").await;
+    assert!(next.meta.warnings.is_empty(), "{:?}", next.meta);
+}
+
+#[tokio::test]
 async fn a_brief_stays_within_its_limit() {
     let world = World::named("demo");
     let engine = world.engine();

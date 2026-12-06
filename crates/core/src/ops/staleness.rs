@@ -6,6 +6,7 @@ use mcp_docs_git::{GitError, Repo};
 
 use super::Result;
 use super::types::{ReferenceOutput, StalenessCounts, Warning, WarningCode};
+use crate::document::Kind;
 use crate::reference::{self, Pin, PinTarget, Staleness};
 
 /// What decides a Pin's Staleness.
@@ -96,7 +97,20 @@ pub(super) fn stale_paths<'a>(
     (!stale.is_empty()).then(|| stale.join(", "))
 }
 
-pub(super) fn stale_warning(document: &str, references: &[ReferenceOutput]) -> Option<Warning> {
+/// Journal Entries record a moment and can never be re-pinned (spec §4), so their drift is
+/// expected and nothing could clear a warning about it. Their Pins still show on `read`.
+pub(super) fn tracks_staleness(kind: Kind) -> bool {
+    kind != Kind::Journal
+}
+
+pub(super) fn stale_warning(
+    kind: Kind,
+    document: &str,
+    references: &[ReferenceOutput],
+) -> Option<Warning> {
+    if !tracks_staleness(kind) {
+        return None;
+    }
     let paths = stale_paths(
         references
             .iter()

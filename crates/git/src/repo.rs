@@ -6,6 +6,13 @@ use std::process::Command;
 use crate::GitError;
 use crate::run::{self, git};
 
+/// Who git records as the author of a commit made here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
 /// One worktree of a git repository.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -136,6 +143,23 @@ impl Repo {
             Some(branch) => branch.to_owned(),
             None => name,
         }))
+    }
+
+    /// `user.name` and `user.email` as `git config` resolves them here, or `None` unless both
+    /// are set.
+    pub fn user_identity(&self) -> Result<Option<Identity>, GitError> {
+        let (Some(name), Some(email)) = (self.config("user.name")?, self.config("user.email")?)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Identity { name, email }))
+    }
+
+    /// An empty value counts as unset, since git refuses to commit with one.
+    fn config(&self, key: &str) -> Result<Option<String>, GitError> {
+        let mut command = self.git();
+        command.args(["config", "--get", key]);
+        Ok(run::optional_line(&mut command, "config")?.filter(|value| !value.is_empty()))
     }
 
     /// The URL of the named remote. With no name, that of `origin`, else of the first remote.

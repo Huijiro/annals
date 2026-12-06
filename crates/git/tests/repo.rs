@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 
 use common::{Fixture, configure, git};
-use mcp_docs_git::{GitError, Repo};
+use mcp_docs_git::{GitError, Identity, Repo};
 
 #[test]
 fn discovers_the_root_from_a_subdirectory() {
@@ -162,4 +162,20 @@ fn a_removed_git_directory_is_reported() {
     let repo = fixture.repo();
     fs::remove_dir_all(fixture.path.join(".git")).unwrap();
     assert!(matches!(repo.status(), Err(GitError::CommandFailed { .. })));
+}
+
+#[test]
+fn user_identity_needs_both_a_name_and_an_email() {
+    let fixture = Fixture::empty();
+    let repo = fixture.repo();
+    assert_eq!(
+        repo.user_identity().unwrap(),
+        Some(Identity {
+            name: "Test".to_owned(),
+            email: "test@example.invalid".to_owned(),
+        })
+    );
+    // A local empty value overrides whatever the developer has configured globally.
+    fixture.git(&["config", "user.email", ""]);
+    assert_eq!(repo.user_identity().unwrap(), None);
 }

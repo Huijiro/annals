@@ -11,4 +11,4 @@ mod run;
 pub use content::{StatusEntry, StatusKind};
 pub use error::GitError;
 pub use remote::normalize_remote;
-pub use repo::Repo;
+pub use repo::{Identity, Repo};

@@ -3,6 +3,7 @@
 
 pub mod change;
 pub mod document;
+pub mod index;
 pub mod project;
 pub mod reference;
 pub mod revision;

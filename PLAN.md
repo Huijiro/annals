@@ -9,7 +9,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 1. Skeleton and CI: workspace, all five targets build, `mcp-docs --version`
 - [x] 2. `mcp-docs-git`
 - [x] 3. Store trait and folder backend
-- [ ] 4. Change Log and Document model
+- [x] 4. Change Log and Document model
 - [ ] 5. Index
 - [ ] 6. Operations layer and MCP server (dogfood on this repo from here)
 - [ ] 7. CLI
@@ -26,6 +26,13 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: `mcp-docs-git`'s `hash_tree` writes blob objects for untracked files into the repo's object database (via a temporary index). It's harmless, and `git gc` prunes them.
 
 - 2026-12-06: The Change Log starts at seq 1. Staging-file cleanup happens in `sweep` (it must run at startup). Keeping only the latest three Checkpoints is deferred to step 10.
+- 2026-12-06: Step 4 added `yaml_serde` (frontmatter), `pulldown-cmark` (finding `repo:` links) and `jiff` (timestamps). A write without a checkout records no Pins.
+- 2026-12-06: `crates/core/src/index/mod.rs` fixes the `Index` trait and search types so that steps 5 and 6 can run in parallel.
+
+## Follow-ups
+
+- The Journal Current View rewrites the whole Journal on each append (one read per entry). Switch to one file per Journal Entry.
+- A halted Change Log (unknown entry) makes reads fail too. The MCP layer should serve reads as of the halt.
 
 ## Open questions
 

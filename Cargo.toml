@@ -17,9 +17,15 @@ async-trait = "0.1"
 bytes = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 futures = "0.3"
+# The keychain on macOS and Windows; Linux goes through `secret-tool`, which keeps D-Bus out.
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native"] }
+# `setsid` and `killpg` for credential commands.
+libc = "0.2.191"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 object_store = { version = "0.14.2", default-features = false, features = ["aws", "fs"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# The Cloudflare API. Already built for `object_store`, with the same TLS stack.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 schemars = "1.2.3"
@@ -30,6 +36,8 @@ tempfile = "3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "fs", "process", "io-util", "sync", "time"] }
 toml = "1.2.3"
+# Adds a Store to the User Config without losing the user's comments and layout.
+toml_edit = "0.25.21"
 ulid = { version = "3.0.0", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 yaml_serde = "0.10.7"

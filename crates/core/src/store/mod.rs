@@ -2,6 +2,9 @@
 //! (ADR 0007).
 
 mod object;
+mod presets;
+mod reauth;
+mod s3;
 mod types;
 mod url;
 
@@ -13,6 +16,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 pub use object::{MARKER, ObjectBackend};
+pub use presets::{Preset, PresetInput};
+pub use s3::{Addressing, S3Location, S3Settings, open_s3, s3_objects};
 pub use types::{
     AppendAtomicity, AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId,
     ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError,

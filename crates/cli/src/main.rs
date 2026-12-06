@@ -1,10 +1,12 @@
 mod context;
+mod credentials_cmd;
 mod editor;
 mod export;
 mod index;
 mod output;
 mod read;
 mod serve;
+mod store_cmd;
 mod write;
 
 use std::process::ExitCode;
@@ -37,6 +39,17 @@ enum Command {
     /// Inspect or rebuild this machine's search Index
     #[command(subcommand)]
     Index(index::Command),
+    /// Set up and check Stores
+    Store {
+        #[command(subcommand)]
+        command: store_cmd::StoreCommand,
+    },
+    /// Print credentials as AWS `credential_process` JSON
+    #[command(hide = true)]
+    Credentials {
+        #[command(subcommand)]
+        command: Box<credentials_cmd::CredentialsCommand>,
+    },
 }
 
 #[tokio::main]
@@ -48,6 +61,8 @@ async fn main() -> ExitCode {
         Command::Write(command) => write::run(&global, command).await,
         Command::Export(args) => export::run(&global, args).await,
         Command::Index(command) => index::run(&global, command).await,
+        Command::Store { command } => store_cmd::run(command).await,
+        Command::Credentials { command } => credentials_cmd::run(*command).await,
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

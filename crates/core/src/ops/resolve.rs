@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use mcp_docs_git::{GitError, Repo, normalize_remote};
 
-use super::config::{ProjectConfig, UserConfig};
+use super::config::{ProjectConfig, StoreConfig, UserConfig};
 use super::{OpsError, Result};
 use crate::document::slugify;
 use crate::store::ProjectId;
@@ -27,7 +27,7 @@ pub(super) enum Location {
     },
     /// A Store named by the User Config. `base` is what a relative folder is relative to.
     Configured {
-        url: String,
+        config: Box<StoreConfig>,
         base: Option<PathBuf>,
     },
 }
@@ -75,7 +75,7 @@ pub(super) fn resolve(
                 .strip_prefix("file://")
                 .is_some_and(|path| !Path::new(path).has_root());
             let location = Location::Configured {
-                url: store.url.clone(),
+                config: Box::new(store.clone()),
                 base: relative.then(|| repo.main_worktree_root()).transpose()?,
             };
             (project, location)

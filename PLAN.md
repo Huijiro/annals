@@ -13,7 +13,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 5. Index
 - [x] 6. Operations layer and MCP server (dogfood on this repo from here)
 - [x] 7. CLI
-- [ ] 8. S3 backend and credentials
+- [x] 8. S3 backend and credentials
 - [ ] 9. Setup, skill and hooks (try on an Oz worktree)
 - [ ] 10. Removal, Erasure and sweep
 - [ ] 11. `move` and `import`
@@ -31,8 +31,19 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: `IndexFactory` is async, because opening SQLite retries. `serve` uses `SqliteIndex` at `~/.cache/mcp-docs/index/<store>/<project>.db`. rmcp roots are requested only when the client offers them (5 s timeout).
 - 2026-12-06: CLI. `index rebuild` empties the Index inside the database, and only a file that is no database is renamed aside. `adr status` has no `--superseded-by`: supersede is recorded only on the newer ADR (ADR 0003), so it is `new adr --supersedes`.
 - 2026-12-06: Journal Entries are never reported stale (found dogfooding: a Journal can't be re-pinned, so its warning could never be cleared). Spec §4 updated.
+- 2026-12-06: Step 8, spec §17: `object_store` 0.14.2 does **not** read AWS profiles (neither its builder nor its credential source looks at `~/.aws` or `AWS_PROFILE`). The `aws-profile` helper runs `aws configure export-credentials` instead of adding `aws-config`; `credentials = { profile = "x" }` is short for it.
+- 2026-12-06: A Store's User Config keys are `url`, `store_id`, `endpoint`, `region`, `addressing` (`path`, the default, or `virtual`) and `credentials`: `{ env = { access_key_id, secret_access_key, session_token } }` (variable names), `{ profile }`, `{ command = [..] }` or `{ helper, .. }`.
+- 2026-12-06: `r2-token` mints temporary credentials by default (`temporary = false` gives the token's long-lived keys). The Store's marker is `<prefix>/mcp-docs.json`, inside the minted prefix.
+- 2026-12-06: The credential cache is keyed by Store ID, which `store add` records as `store_id`, and an entry is also bound to the Store's settings. Environment credentials are never cached. Linux without `$XDG_RUNTIME_DIR` uses `~/.cache/mcp-docs/credentials/` (0700, files 0600).
+- 2026-12-06: Step 8 added `reqwest` (Cloudflare API; already built for `object_store`), `libc` (`setsid`, `killpg`), `keyring` 3.6.3 (macOS and Windows only) and `toml_edit` (editing the User Config without losing comments).
+- 2026-12-06: `minio/minio` images can no longer be pulled, so `scripts/test-minio.sh` runs the ignored MinIO tests against `alpine/minio:RELEASE.2025-10-15T17-29-55Z`.
 
 ## Follow-ups
+
+- Before claiming R2 support (step 12), test on a real account: prefix-scoped listing and marker access, `wrangler auth token` refreshing an expired login, account-owned tokens. Tigris and AWS are untested too.
+- The macOS and Windows keychain and process code is only compiled by CI. CI does not run the MinIO tests, and there is no Garage test (the negative probe path uses a fake).
+- The post-commit hook (step 9) needs a way to ask `StoreCredentials` for cached keys only.
+- `store add` creates the Store marker before probing, so an unsupported provider is left with a `mcp-docs.json`.
 
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
 - The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.

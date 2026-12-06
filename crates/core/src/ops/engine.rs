@@ -10,15 +10,16 @@ use std::time::{Duration, Instant};
 use mcp_docs_git::Repo;
 use tokio::sync::Mutex;
 
-use super::config::UserConfig;
+use super::config::{StoreConfig, UserConfig};
 use super::resolve::{Location, Resolution, resolve};
 use super::types::{Meta, StoreInfo, Warning, WarningCode};
 use super::{OpsError, Result};
+use crate::credentials::Host;
 use crate::index::{Index, IndexError};
 use crate::project::{Halt, Project};
 use crate::store::{
     LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, folder_of,
-    open_store,
+    open_s3, open_store,
 };
 
 /// Reads and searches within this long of the last catch-up use what it found.
@@ -38,6 +39,8 @@ pub type IndexFactory = Arc<
 >;
 
 pub struct Settings {
+    /// What credential sources see of the machine.
+    pub host: Arc<Host>,
     /// Where requests that name no repository, and have no workspace roots, are about.
     pub cwd: PathBuf,
     /// The User Config; read on every request, so edits apply at once.
@@ -51,6 +54,7 @@ pub struct Settings {
 impl Settings {
     pub fn new(cwd: PathBuf, index: IndexFactory) -> Self {
         Self {
+            host: Arc::new(Host::current()),
             cwd,
             config_path: UserConfig::default_path(),
             read_only: false,
@@ -77,6 +81,8 @@ struct Opened {
 struct OpenedStore {
     store: Arc<dyn Store>,
     folder: Option<PathBuf>,
+    /// The User Config entry it was opened from; none for an In-repo Store.
+    config: Option<StoreConfig>,
 }
 
 impl OpenedStore {
@@ -279,9 +285,10 @@ impl Engine {
             store: location,
         } = resolution;
         let in_repo = matches!(location, Location::InRepo { .. });
-        let (url, folder) = match location {
-            Location::InRepo { root } => (format!("file://{}", root.display()), Some(root)),
-            Location::Configured { url, base } => {
+        let (url, folder, config) = match location {
+            Location::InRepo { root } => (format!("file://{}", root.display()), Some(root), None),
+            Location::Configured { config, base } => {
+                let url = config.url.clone();
                 let folder = folder_of(&url, base.as_deref()).map_err(|source| OpsError::Open {
                     url: url.clone(),
                     source: Box::new(source),
@@ -289,7 +296,7 @@ impl Engine {
                 let url = folder
                     .as_ref()
                     .map_or(url, |folder| format!("file://{}", folder.display()));
-                (url, folder)
+                (url, folder, Some(*config))
             }
         };
 
@@ -304,10 +311,19 @@ impl Engine {
             opened.projects.retain(|(of, _), _| *of != url);
             disappeared = true;
         }
+        // An edited endpoint or credential source applies at once, like the rest of the config.
+        if opened
+            .stores
+            .get(&url)
+            .is_some_and(|found| found.folder.is_none() && found.config != config)
+        {
+            opened.stores.remove(&url);
+            opened.projects.retain(|(of, _), _| *of != url);
+        }
         let store = match opened.stores.get(&url) {
             Some(found) => found.clone(),
             None => {
-                let found = self.open_at(&url, folder, in_repo).await?;
+                let found = self.open_at(&url, folder, config, in_repo).await?;
                 opened.stores.insert(url.clone(), found.clone());
                 found
             }
@@ -347,6 +363,7 @@ impl Engine {
         &self,
         url: &str,
         folder: Option<PathBuf>,
+        config: Option<StoreConfig>,
         in_repo: bool,
     ) -> Result<OpenedStore> {
         let read_only = self.settings.read_only;
@@ -366,7 +383,23 @@ impl Engine {
                     .await
                     .map_err(failed)?,
             ),
-            None => open_store(url, None).await.map_err(failed)?,
+            None => match config.as_ref().filter(|_| url.starts_with("s3://")) {
+                Some(config) => {
+                    let target = config.s3(self.settings.host.clone()).map_err(failed)?;
+                    let found = open_s3(
+                        &target.location,
+                        &target.settings,
+                        target.credentials,
+                        !read_only,
+                    )
+                    .await
+                    .map_err(failed)?;
+                    Arc::new(found.ok_or_else(|| OpsError::StoreMissing {
+                        url: url.to_owned(),
+                    })?)
+                }
+                None => open_store(url, None).await.map_err(failed)?,
+            },
         };
         if let Some(folder) = folder.as_deref()
             && in_repo
@@ -374,7 +407,11 @@ impl Engine {
         {
             ignore_itself(folder).map_err(|error| failed(StoreError::Backend(Box::new(error))))?;
         }
-        Ok(OpenedStore { store, folder })
+        Ok(OpenedStore {
+            store,
+            folder,
+            config,
+        })
     }
 
     async fn open_project(&self, store: Arc<dyn Store>, id: ProjectId) -> Result<Handle> {

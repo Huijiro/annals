@@ -146,11 +146,18 @@ impl Objects {
         }
     }
 
+    async fn read_marker(&self) -> Result<Option<Marker>> {
+        self.get(&Key::from(MARKER))
+            .await?
+            .map(|bytes| parse_marker(&bytes))
+            .transpose()
+    }
+
     async fn open_marker(&self) -> Result<Marker> {
-        let key = Key::from(MARKER);
-        if let Some(bytes) = self.get(&key).await? {
-            return parse_marker(&bytes);
+        if let Some(marker) = self.read_marker().await? {
+            return Ok(marker);
         }
+        let key = Key::from(MARKER);
         let marker = Marker {
             store_id: StoreId(Uuid::new_v4()),
             layout_version: LAYOUT_VERSION,
@@ -184,6 +191,20 @@ impl ObjectBackend {
             folder: None,
         })
         .await
+    }
+
+    /// Like [`open`](Self::open), but writes nothing: a Store with no marker is `None`.
+    pub async fn open_existing(
+        store: Arc<dyn ObjectStore>,
+        provider: impl Into<String>,
+    ) -> Result<Option<Self>> {
+        let objects = Objects {
+            store,
+            provider: provider.into(),
+            folder: None,
+        };
+        let marker = objects.read_marker().await?;
+        Ok(marker.map(|marker| Self { objects, marker }))
     }
 
     /// Opens the folder Store at `root`, creating the directory if needed.

@@ -5,10 +5,13 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::store::ProjectId;
+use crate::credentials::{CredentialsConfig, Host, StoreCredentials};
+use crate::store::{Addressing, ProjectId, S3Location, S3Settings, StoreError, StoreId};
 
 /// The committed file in a repository that names its Project.
 pub const PROJECT_CONFIG: &str = ".mcp-docs.toml";
@@ -21,8 +24,8 @@ pub enum ConfigError {
     Parse { path: PathBuf, reason: String },
 }
 
-/// The per-user, never-committed config. Keys it does not know, such as credentials, are
-/// left for later versions to read.
+/// The per-user, never-committed config. Keys it does not know are left for later versions to
+/// read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct UserConfig {
     pub default_store: Option<String>,
@@ -36,6 +39,53 @@ pub struct UserConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StoreConfig {
     pub url: String,
+    /// The Store ID, recorded by `store add` so that cached credentials are found before the
+    /// Store has been read.
+    pub store_id: Option<StoreId>,
+    /// The S3 endpoint; none for AWS itself.
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    pub addressing: Option<Addressing>,
+    pub credentials: Option<CredentialsConfig>,
+}
+
+/// Everything needed to open an `s3://` Store.
+#[derive(Debug)]
+pub struct S3Target {
+    pub location: S3Location,
+    pub settings: S3Settings,
+    pub credentials: Arc<StoreCredentials>,
+}
+
+impl StoreConfig {
+    pub fn s3(&self, host: Arc<Host>) -> Result<S3Target, StoreError> {
+        let location = S3Location::parse(&self.url)?;
+        let credentials = self.credentials.clone().ok_or_else(|| {
+            StoreError::Settings(format!(
+                "the Store at {} has no `credentials` in the User Config. Add them, or set the \
+                 Store up with `mcp-docs store add`",
+                self.url
+            ))
+        })?;
+        let settings = S3Settings {
+            endpoint: self.endpoint.clone(),
+            region: self.region.clone(),
+            addressing: self.addressing.unwrap_or_default(),
+        };
+        let destination = format!("{location:?}\n{settings:?}");
+        let credentials = Arc::new(StoreCredentials::new(
+            credentials,
+            location.scope(),
+            &destination,
+            self.store_id,
+            host,
+        ));
+        Ok(S3Target {
+            location,
+            settings,
+            credentials,
+        })
+    }
 }
 
 impl UserConfig {
@@ -93,8 +143,21 @@ fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, ConfigError>
         .map(Some)
         .map_err(|error| ConfigError::Parse {
             path: path.to_owned(),
-            reason: error.to_string(),
+            reason: locate(&text, &error),
         })
+}
+
+/// The line and message of a parse error, without quoting the line: a mistake may have put a
+/// secret on it.
+fn locate(text: &str, error: &toml::de::Error) -> String {
+    match error.span() {
+        Some(span) => {
+            let before = &text.as_bytes()[..span.start.min(text.len())];
+            let line = before.iter().filter(|byte| **byte == b'\n').count() + 1;
+            format!("line {line}: {}", error.message())
+        }
+        None => error.message().to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -126,7 +189,8 @@ mod tests {
             [stores.personal]
             url = "s3://bucket/mcp-docs"
             region = "auto"
-            credentials = { helper = "wrangler" }
+            credentials = { helper = "wrangler", account_id = "a", parent_access_key_id = "p" }
+            added_later = true
             [projects]
             mcp-docs = "personal"
             "#,
@@ -135,6 +199,34 @@ mod tests {
         assert_eq!(config.default_store.as_deref(), Some("personal"));
         assert_eq!(config.stores["personal"].url, "s3://bucket/mcp-docs");
         assert_eq!(config.projects["mcp-docs"], "personal");
+    }
+
+    #[test]
+    fn a_bad_user_config_is_reported_without_quoting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[stores.s]\nurl = \"s3://b\"\ncredentials = { secret_access_key = \
+             \"THISISAVERYLONGANDVERYOBVIOUSTESTSECRET\" }\n",
+        )
+        .unwrap();
+        let error = UserConfig::load(Some(&path)).unwrap_err().to_string();
+        assert!(error.contains("line 3"), "{error}");
+        assert!(error.contains("never written"), "{error}");
+        assert!(!error.contains("OBVIOUSTEST"), "{error}");
+    }
+
+    #[test]
+    fn an_s3_store_needs_credentials() {
+        let mut config: StoreConfig = toml::from_str("url = \"s3://bucket/prefix\"").unwrap();
+        let host = Arc::new(Host::current());
+        let error = config.s3(host.clone()).unwrap_err();
+        assert!(matches!(error, StoreError::Settings(_)), "{error}");
+        config.credentials = Some(CredentialsConfig::Env(Default::default()));
+        let target = config.s3(host).unwrap();
+        assert_eq!(target.location.prefix, "prefix");
+        assert_eq!(target.settings.addressing, Addressing::Path);
     }
 
     #[test]

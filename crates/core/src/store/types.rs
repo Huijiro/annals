@@ -11,6 +11,7 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::change::{Change, RevisionEnvelope};
+use crate::credentials::CredentialError;
 
 /// The newest Store layout this binary can write.
 pub const LAYOUT_VERSION: u32 = 1;
@@ -53,6 +54,15 @@ pub enum StoreError {
     InvalidUrl { url: String, reason: String },
     #[error("unsupported Store: {0}")]
     Unsupported(String),
+    #[error("the Store's settings are incomplete: {0}")]
+    Settings(String),
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
+    #[error(
+        "the Store refused access: {0}. Check that the credentials are current and may read and \
+         write this bucket and prefix, with `mcp-docs store check`"
+    )]
+    AccessDenied(#[source] Box<object_store::Error>),
     #[error("Store backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
@@ -65,10 +75,18 @@ impl From<object_store::Error> for StoreError {
                 reason: source.to_string(),
                 key: String::new(),
             },
-            object_store::Error::Generic { .. } => Self::Unavailable {
-                context: "a request".to_owned(),
-                source: error,
-            },
+            object_store::Error::PermissionDenied { .. }
+            | object_store::Error::Unauthenticated { .. } => Self::AccessDenied(Box::new(error)),
+            // A credential source fails inside a request; its own words are what help.
+            object_store::Error::Generic { store, source } => {
+                match source.downcast::<CredentialError>() {
+                    Ok(credentials) => Self::Credentials(*credentials),
+                    Err(source) => Self::Unavailable {
+                        context: "a request".to_owned(),
+                        source: object_store::Error::Generic { store, source },
+                    },
+                }
+            }
             _ => Self::Backend(Box::new(error)),
         }
     }

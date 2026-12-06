@@ -1,4 +1,10 @@
 //! Core of mcp-docs: the Store trait and its backends, the Change Log, Documents,
 //! the Index, and the operations layer shared by the MCP server and the CLI.
 
+pub mod change;
+pub mod document;
+pub mod project;
+pub mod reference;
+pub mod revision;
+pub mod state;
 pub mod store;

@@ -20,8 +20,8 @@ use uuid::Uuid;
 use super::Store;
 use super::types::{
     AppendAtomicity, AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId,
-    Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError, StoreId,
-    SweepReport,
+    ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError,
+    StoreId, SweepReport,
 };
 
 const MARKER: &str = "mcp-docs.json";
@@ -41,6 +41,12 @@ struct Marker {
 #[derive(Deserialize)]
 struct Committed {
     write_id: Ulid,
+}
+
+/// Read before the rest of an entry, so that a newer format is recognised whatever its shape.
+#[derive(Deserialize)]
+struct Versioned {
+    format: u32,
 }
 
 enum Created {
@@ -299,7 +305,7 @@ impl Store for ObjectBackend {
         let Some(bytes) = self.objects.get(&key).await? else {
             return Ok(None);
         };
-        let entry: Entry = decode(&key, &bytes)?;
+        let entry = decode_entry(&key, seq, &bytes)?;
         if entry.seq != seq {
             return Err(StoreError::Corrupt {
                 key: key.to_string(),
@@ -466,6 +472,22 @@ fn encode(key: &Key, value: &impl Serialize) -> Result<Bytes> {
 fn decode<T: DeserializeOwned>(key: &Key, bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|error| StoreError::Corrupt {
         key: key.to_string(),
+        reason: error.to_string(),
+    })
+}
+
+/// Valid JSON with a format number that still does not decode is something a newer mcp-docs
+/// wrote: an operation, field or value this one does not know (ADR 0009).
+fn decode_entry(key: &Key, seq: Seq, bytes: &[u8]) -> Result<Entry> {
+    let Versioned { format } = decode(key, bytes)?;
+    if format > ENTRY_FORMAT {
+        return Err(StoreError::UnknownEntry {
+            seq,
+            reason: format!("it has format {format}, newer than {ENTRY_FORMAT}"),
+        });
+    }
+    serde_json::from_slice(bytes).map_err(|error| StoreError::UnknownEntry {
+        seq,
         reason: error.to_string(),
     })
 }

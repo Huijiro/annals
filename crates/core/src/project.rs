@@ -1,0 +1,899 @@
+//! A Project in a Store: reading it, and committing changes to it under the commit rule
+//! (spec §5, ADR 0006).
+
+use std::fmt::Write as _;
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::{StreamExt, TryStreamExt};
+use jiff::Timestamp;
+use mcp_docs_git::{GitError, Repo, normalize_remote};
+use tokio::sync::{Mutex, MutexGuard};
+use ulid::Ulid;
+
+use crate::change::{Author, Change, NewJournal, RevisionEnvelope};
+use crate::document::{AdrStatus, DocRef, Kind, Slug, slugify};
+use crate::reference::{self, InvalidReference, Pin, RepoRef, Staleness, repo_references};
+use crate::revision::{DocumentFrontmatter, EntryFrontmatter, FrontmatterError, Revision};
+use crate::state::{CheckpointError, Document, ProjectState, Rejection, ReplayError};
+use crate::store::{
+    AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, ENTRY_FORMAT, Entry,
+    ProjectId, RevId, Seq, Store, StoreError,
+};
+
+pub const DEFAULT_CHECKPOINT_INTERVAL: NonZeroU64 = NonZeroU64::MIN.saturating_add(999);
+
+const SYNC_BATCH: usize = 1000;
+/// Every lost attempt means another writer committed, so only a very busy Project gets here.
+const COMMIT_ATTEMPTS: u32 = 64;
+const CONCURRENT_READS: usize = 16;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error(transparent)]
+    Store(StoreError),
+    #[error(transparent)]
+    Rejected(#[from] Rejection),
+    #[error(transparent)]
+    Reference(#[from] InvalidReference),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Replay(ReplayError),
+    #[error(
+        "syncing stopped before Change Log entry {seq}, which this mcp-docs cannot understand \
+         ({reason}). Upgrade mcp-docs"
+    )]
+    Halted { seq: Seq, reason: String },
+    #[error(transparent)]
+    Checkpoint(#[from] CheckpointError),
+    #[error("cannot write the frontmatter: {0}")]
+    Frontmatter(#[from] FrontmatterError),
+    #[error("Revision {rev} of Document {doc} is damaged: {reason}. Check the Store")]
+    DamagedRevision {
+        doc: DocId,
+        rev: RevId,
+        reason: String,
+    },
+    #[error("Revision {rev} of Document {doc} is missing from the Store. Check the Store")]
+    MissingRevision { doc: DocId, rev: RevId },
+    #[error("Change Log entry {0} is missing from the Store. Check the Store")]
+    MissingEntry(Seq),
+    #[error("gave up after {0} attempts because other writers kept committing first. Retry")]
+    Contended(u32),
+    #[error(
+        "git has no identity for {}. Set one with `git config user.name` and `git config user.email`",
+        .0.display()
+    )]
+    NoIdentity(PathBuf),
+    #[error("the Change Log is full")]
+    LogFull,
+    #[error("a git task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+impl From<StoreError> for ProjectError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::UnknownEntry { seq, reason } => Self::Halted { seq, reason },
+            other => Self::Store(other),
+        }
+    }
+}
+
+impl From<ReplayError> for ProjectError {
+    fn from(error: ReplayError) -> Self {
+        match error {
+            ReplayError::NewerFormat { seq, found } => Self::Halted {
+                seq,
+                reason: format!("it has format {found}"),
+            },
+            other => Self::Replay(other),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ProjectError>;
+
+/// Something that went wrong without undoing what was asked for.
+#[derive(Debug, thiserror::Error)]
+pub enum Warning {
+    #[error("the Checkpoint at entry {seq} was ignored and the whole log replayed: {reason}")]
+    UnusableCheckpoint { seq: Seq, reason: CheckpointError },
+    #[error("the change is committed, but no Checkpoint was written: {0}")]
+    Checkpoint(#[source] ProjectError),
+    #[error("the change is committed, but the Current View was not updated: {0}")]
+    CurrentView(#[source] ProjectError),
+}
+
+/// Who is writing, and from which checkout. Revision Envelopes and Pins are built from this.
+#[derive(Debug, Clone)]
+pub struct WriteContext {
+    pub author: Author,
+    pub repo: Option<Repo>,
+}
+
+impl WriteContext {
+    /// Writes from `repo`, as the user git is configured with there.
+    pub fn from_repo(repo: Repo) -> Result<Self> {
+        let identity = repo
+            .user_identity()?
+            .ok_or_else(|| ProjectError::NoIdentity(repo.root().to_owned()))?;
+        Ok(Self {
+            author: Author {
+                name: identity.name,
+                email: identity.email,
+            },
+            repo: Some(repo),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NewDocument {
+    pub kind: Kind,
+    pub slug: Slug,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub body: String,
+    /// ADRs only; proposed when not given.
+    pub adr_status: Option<AdrStatus>,
+    /// ADRs only.
+    pub supersedes: Option<DocRef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Revise {
+    pub base: RevId,
+    /// The whole new body.
+    pub body: String,
+    pub slug: Option<Slug>,
+    pub title: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewEntry {
+    /// The current branch's Journal when not given. A Slug that no Journal holds creates one.
+    pub journal: Option<DocRef>,
+    pub body: String,
+    pub tags: Vec<String>,
+    /// The Entry this one corrects.
+    pub corrects: Option<RevId>,
+}
+
+#[derive(Debug)]
+pub struct Committed {
+    pub entry: Entry,
+    /// Failures in the derived objects written after the commit.
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frontmatter {
+    Document(DocumentFrontmatter),
+    JournalEntry(EntryFrontmatter),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceStatus {
+    pub path: String,
+    /// `None` when the Revision was written without a checkout.
+    pub pin: Option<Pin>,
+    pub staleness: Staleness,
+}
+
+/// One Revision of a Document, as read.
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub document: Document,
+    pub superseded_by: Vec<DocId>,
+    /// For a Journal read without naming a Revision, its latest Entry.
+    pub revision: RevId,
+    /// Of the current Revision, this reflects the Document as it is now.
+    pub frontmatter: Frontmatter,
+    pub body: String,
+    pub envelope: RevisionEnvelope,
+    pub references: Vec<ReferenceStatus>,
+    pub as_of: Seq,
+}
+
+/// What git says about the checkout a change is written from.
+#[derive(Debug, Clone, Default)]
+struct Checkout {
+    remote: Option<String>,
+    branch: Option<String>,
+    head: Option<String>,
+    dirty: bool,
+    pins: Vec<Pin>,
+}
+
+impl Checkout {
+    fn read(repo: &Repo, references: &[RepoRef]) -> std::result::Result<Self, GitError> {
+        Ok(Self {
+            remote: repo
+                .remote_url(None)?
+                .and_then(|url| normalize_remote(&url)),
+            branch: repo.current_branch()?,
+            head: repo.head()?,
+            dirty: repo.is_dirty(".")?,
+            pins: reference::pin(repo, references)?,
+        })
+    }
+
+    /// Owns its arguments, so that the future stays `Send`.
+    async fn of(repo: Option<Repo>, references: Vec<RepoRef>) -> Result<Self> {
+        let Some(repo) = repo else {
+            return Ok(Self::default());
+        };
+        Ok(tokio::task::spawn_blocking(move || Self::read(&repo, &references)).await??)
+    }
+
+    fn envelope(&self, author: &Author, base: Option<RevId>, pins: bool) -> RevisionEnvelope {
+        RevisionEnvelope {
+            author: author.clone(),
+            at: Timestamp::now(),
+            repo: self.remote.clone(),
+            branch: self.branch.clone(),
+            head: self.head.clone(),
+            base_revision: base,
+            pins: if pins { self.pins.clone() } else { Vec::new() },
+            dirty: self.dirty,
+        }
+    }
+}
+
+/// A change planned against one state of the Project.
+struct Plan {
+    change: Change,
+    base: Option<RevId>,
+    /// The file of the Revision the change commits, if it commits one.
+    revision: Option<String>,
+}
+
+impl Plan {
+    fn without_revision(change: Change, base: Option<RevId>) -> Self {
+        Self {
+            change,
+            base,
+            revision: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Project {
+    store: Arc<dyn Store>,
+    id: ProjectId,
+    /// `None` for a read-only Store, which cannot be probed.
+    capabilities: Option<Capabilities>,
+    checkpoint_interval: NonZeroU64,
+    open_warning: Option<Warning>,
+    /// Held across a whole commit, so one handle never races itself.
+    state: Mutex<ProjectState>,
+}
+
+impl Project {
+    pub async fn open(store: Arc<dyn Store>, id: ProjectId) -> Result<Self> {
+        let capabilities = if store.read_only() {
+            None
+        } else {
+            Some(store.probe().await?)
+        };
+        let mut state = ProjectState::default();
+        let mut open_warning = None;
+        if let Some(&seq) = store.checkpoints(&id).await?.last()
+            && let Some(bytes) = store.checkpoint(&id, seq).await?
+        {
+            let loaded = ProjectState::from_checkpoint(&bytes).and_then(|loaded| {
+                if loaded.head() == Some(seq) {
+                    Ok(loaded)
+                } else {
+                    Err(CheckpointError::Invalid(
+                        "it describes a different entry".to_owned(),
+                    ))
+                }
+            });
+            match loaded {
+                Ok(loaded) => state = loaded,
+                Err(reason) => {
+                    open_warning = Some(Warning::UnusableCheckpoint { seq, reason });
+                }
+            }
+        }
+        let project = Self {
+            store,
+            id,
+            capabilities,
+            checkpoint_interval: DEFAULT_CHECKPOINT_INTERVAL,
+            open_warning,
+            state: Mutex::new(state),
+        };
+        project.sync().await?;
+        Ok(project)
+    }
+
+    /// Writes a Checkpoint whenever an entry's number is a multiple of `interval`.
+    pub fn with_checkpoint_interval(mut self, interval: NonZeroU64) -> Self {
+        self.checkpoint_interval = interval;
+        self
+    }
+
+    pub fn id(&self) -> &ProjectId {
+        &self.id
+    }
+
+    pub fn open_warning(&self) -> Option<&Warning> {
+        self.open_warning.as_ref()
+    }
+
+    /// The state as of the last sync or commit.
+    pub async fn state(&self) -> ProjectState {
+        self.state.lock().await.clone()
+    }
+
+    /// Replays whatever other writers have committed, and returns the new head.
+    pub async fn sync(&self) -> Result<Option<Seq>> {
+        Ok(self.synced().await?.head())
+    }
+
+    async fn synced(&self) -> Result<MutexGuard<'_, ProjectState>> {
+        let mut state = self.state.lock().await;
+        self.catch_up(&mut state).await?;
+        Ok(state)
+    }
+
+    async fn catch_up(&self, state: &mut ProjectState) -> Result<()> {
+        loop {
+            match self
+                .store
+                .entries_since(&self.id, state.head(), SYNC_BATCH)
+                .await
+            {
+                Ok(entries) => {
+                    let more = entries.len() == SYNC_BATCH;
+                    replay(state, &entries)?;
+                    if !more {
+                        return Ok(());
+                    }
+                }
+                Err(error @ StoreError::UnknownEntry { seq, .. }) => {
+                    // The failed read also dropped the entries before the unknown one.
+                    let known = seq
+                        .0
+                        .saturating_sub(state.head().map_or(0, |head| head.0) + 1);
+                    if let Ok(limit @ 1..) = usize::try_from(known) {
+                        let entries = self
+                            .store
+                            .entries_since(&self.id, state.head(), limit)
+                            .await?;
+                        replay(state, &entries)?;
+                    }
+                    return Err(error.into());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Syncs, plans the change against the result, and tries to take the next sequence number.
+    /// Losing it to another writer starts over, so the plan is always checked against every
+    /// entry before its own.
+    async fn commit(
+        &self,
+        context: &WriteContext,
+        checkout: &Checkout,
+        plan: impl Fn(&ProjectState) -> Result<Plan>,
+    ) -> Result<Committed> {
+        let mut state = self.state.lock().await;
+        for _ in 0..COMMIT_ATTEMPTS {
+            self.catch_up(&mut state).await?;
+            let Plan {
+                change,
+                base,
+                revision,
+            } = plan(&state)?;
+            state.validate(&change)?;
+            let doc = change.doc();
+            let revisions: Vec<(DocId, RevId, Bytes)> = change
+                .revision()
+                .zip(revision)
+                .map(|(rev, file)| (doc, rev, Bytes::from(file)))
+                .into_iter()
+                .collect();
+            let entry = Entry {
+                format: ENTRY_FORMAT,
+                seq: state.next_seq().ok_or(ProjectError::LogFull)?,
+                write_id: Ulid::generate(),
+                envelope: checkout.envelope(&context.author, base, !revisions.is_empty()),
+                change,
+            };
+            match self.store.append(&self.id, &entry, &revisions).await? {
+                AppendOutcome::SeqTaken => continue,
+                AppendOutcome::Appended => {
+                    let old_path = state.document(doc).and_then(view_path);
+                    state.apply(&entry)?;
+                    let warnings = self.after_commit(&state, &entry, old_path).await;
+                    return Ok(Committed { entry, warnings });
+                }
+            }
+        }
+        Err(ProjectError::Contended(COMMIT_ATTEMPTS))
+    }
+
+    pub async fn create(&self, context: &WriteContext, new: NewDocument) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
+        self.commit(context, &checkout, |state| {
+            let supersedes = match &new.supersedes {
+                Some(target) => Some(state.resolve(target)?.id),
+                None => None,
+            };
+            let adr_status = match new.kind {
+                Kind::Adr => Some(new.adr_status.unwrap_or(AdrStatus::Proposed)),
+                _ => new.adr_status,
+            };
+            let doc = DocId::generate();
+            let file = Revision {
+                frontmatter: DocumentFrontmatter {
+                    id: doc,
+                    kind: new.kind,
+                    title: new.title.clone(),
+                    slug: new.slug.clone(),
+                    tags: new.tags.clone(),
+                    status: adr_status,
+                    supersedes,
+                },
+                body: new.body.clone(),
+            }
+            .to_markdown()?;
+            Ok(Plan {
+                change: Change::Create {
+                    doc,
+                    rev: RevId::generate(),
+                    kind: new.kind,
+                    slug: new.slug.clone(),
+                    title: new.title.clone(),
+                    tags: new.tags.clone(),
+                    adr_status,
+                    supersedes,
+                },
+                base: None,
+                revision: Some(file),
+            })
+        })
+        .await
+    }
+
+    pub async fn revise(
+        &self,
+        context: &WriteContext,
+        target: &DocRef,
+        revise: Revise,
+    ) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), repo_references(&revise.body)?).await?;
+        self.commit(context, &checkout, |state| {
+            let document = state.resolve(target)?;
+            let mut frontmatter = document.frontmatter();
+            if let Some(slug) = &revise.slug {
+                frontmatter.slug = slug.clone();
+            }
+            if let Some(title) = &revise.title {
+                frontmatter.title.clone_from(title);
+            }
+            if let Some(tags) = &revise.tags {
+                frontmatter.tags.clone_from(tags);
+            }
+            let file = Revision {
+                frontmatter,
+                body: revise.body.clone(),
+            }
+            .to_markdown()?;
+            Ok(Plan {
+                change: Change::Revise {
+                    doc: document.id,
+                    rev: RevId::generate(),
+                    base: revise.base,
+                    slug: revise.slug.clone(),
+                    title: revise.title.clone(),
+                    tags: revise.tags.clone(),
+                },
+                base: Some(revise.base),
+                revision: Some(file),
+            })
+        })
+        .await
+    }
+
+    /// Appends a Journal Entry, creating the Journal if this is its first.
+    pub async fn append_journal(&self, context: &WriteContext, new: NewEntry) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), repo_references(&new.body)?).await?;
+        // The branch, when it names the Journal, is also the title of a new one.
+        let (target, branch) = match &new.journal {
+            Some(target) => (target.clone(), None),
+            None => {
+                let branch = checkout.branch.clone().ok_or_else(|| {
+                    Rejection::Invalid(
+                        "there is no current branch to name the Journal after (no checkout, or a \
+                         detached HEAD). Name a journal"
+                            .to_owned(),
+                    )
+                })?;
+                let slug = slugify(&branch).ok_or_else(|| {
+                    Rejection::Invalid(format!(
+                        "the branch {branch:?} cannot be turned into a Slug. Name a journal"
+                    ))
+                })?;
+                (DocRef::Slug(Kind::Journal, slug), Some(branch))
+            }
+        };
+        self.commit(context, &checkout, |state| {
+            let (journal, create_journal) = match (state.resolve(&target), &target) {
+                (Ok(document), _) => (document.id, None),
+                (Err(_), DocRef::Slug(Kind::Journal, slug)) => (
+                    DocId::generate(),
+                    Some(NewJournal {
+                        slug: slug.clone(),
+                        title: branch.clone().unwrap_or_else(|| slug.to_string()),
+                    }),
+                ),
+                (Err(rejection), _) => return Err(rejection.into()),
+            };
+            let file = Revision {
+                frontmatter: EntryFrontmatter {
+                    journal,
+                    tags: new.tags.clone(),
+                    corrects: new.corrects,
+                },
+                body: new.body.clone(),
+            }
+            .to_markdown()?;
+            Ok(Plan {
+                change: Change::AppendJournal {
+                    journal,
+                    entry: RevId::generate(),
+                    create_journal,
+                    corrects: new.corrects,
+                },
+                base: None,
+                revision: Some(file),
+            })
+        })
+        .await
+    }
+
+    pub async fn set_adr_status(
+        &self,
+        context: &WriteContext,
+        target: &DocRef,
+        base: RevId,
+        status: AdrStatus,
+    ) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), Vec::new()).await?;
+        self.commit(context, &checkout, |state| {
+            let doc = state.resolve(target)?.id;
+            Ok(Plan::without_revision(
+                Change::SetAdrStatus { doc, base, status },
+                Some(base),
+            ))
+        })
+        .await
+    }
+
+    /// Commits a Revision with the same body and new Pins.
+    pub async fn repin(
+        &self,
+        context: &WriteContext,
+        target: &DocRef,
+        base: RevId,
+    ) -> Result<Committed> {
+        if context.repo.is_none() {
+            return Err(Rejection::Invalid(
+                "re-pinning needs a checkout of the repository. Run it from inside one".to_owned(),
+            )
+            .into());
+        }
+        // Checked before the body is fetched, so a bad request is reported as one.
+        let doc = {
+            let state = self.synced().await?;
+            let doc = state.resolve(target)?.id;
+            state.validate(&Change::Repin {
+                doc,
+                rev: RevId::generate(),
+                base,
+            })?;
+            doc
+        };
+        let body = self.document_file(doc, base).await?.body;
+        let checkout = Checkout::of(context.repo.clone(), repo_references(&body)?).await?;
+        self.commit(context, &checkout, |state| {
+            let document = state.resolve(&DocRef::Id(doc))?;
+            let file = Revision {
+                frontmatter: document.frontmatter(),
+                body: body.clone(),
+            }
+            .to_markdown()?;
+            Ok(Plan {
+                change: Change::Repin {
+                    doc,
+                    rev: RevId::generate(),
+                    base,
+                },
+                base: Some(base),
+                revision: Some(file),
+            })
+        })
+        .await
+    }
+
+    pub async fn remove(
+        &self,
+        context: &WriteContext,
+        target: &DocRef,
+        base: RevId,
+        reason: &str,
+    ) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), Vec::new()).await?;
+        self.commit(context, &checkout, |state| {
+            let doc = state.resolve(target)?.id;
+            Ok(Plan::without_revision(
+                Change::Remove {
+                    doc,
+                    base,
+                    reason: reason.to_owned(),
+                },
+                Some(base),
+            ))
+        })
+        .await
+    }
+
+    /// Brings a removed Document back, under a new Slug if its own has been taken.
+    pub async fn restore(
+        &self,
+        context: &WriteContext,
+        doc: DocId,
+        slug: Option<Slug>,
+    ) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), Vec::new()).await?;
+        self.commit(context, &checkout, |_| {
+            Ok(Plan::without_revision(
+                Change::Restore {
+                    doc,
+                    slug: slug.clone(),
+                },
+                None,
+            ))
+        })
+        .await
+    }
+
+    /// Reads the current Revision, or the one named. Staleness is judged against `repo`.
+    pub async fn read(
+        &self,
+        target: &DocRef,
+        revision: Option<RevId>,
+        repo: Option<&Repo>,
+    ) -> Result<Reading> {
+        let (document, superseded_by, as_of) = {
+            let state = self.synced().await?;
+            let document = state.resolve(target)?.clone();
+            let superseded_by = state.superseded_by(document.id);
+            let as_of = state.head().ok_or_else(|| Rejection::NotFound {
+                what: format!("Document {target}"),
+            })?;
+            (document, superseded_by, as_of)
+        };
+        let rev = revision.unwrap_or(document.current);
+        let record = document.revision(rev).ok_or_else(|| Rejection::NotFound {
+            what: format!("Revision {rev} of Document {}", document.id),
+        })?;
+        let (frontmatter, body) = if document.kind == Kind::Journal {
+            let file: Revision<EntryFrontmatter> = self.revision_file(document.id, rev).await?;
+            (Frontmatter::JournalEntry(file.frontmatter), file.body)
+        } else {
+            let file = self.document_file(document.id, rev).await?;
+            // Status changes and restores alter a Document without writing a Revision.
+            let frontmatter = if rev == document.current {
+                document.frontmatter()
+            } else {
+                file.frontmatter
+            };
+            (Frontmatter::Document(frontmatter), file.body)
+        };
+        let envelope = self.entry(record.seq).await?.envelope;
+        let references = repo_references(&body)?;
+        let pins = envelope.pins.clone();
+        let repo = repo.cloned();
+        let references =
+            tokio::task::spawn_blocking(move || statuses(repo.as_ref(), &references, &pins))
+                .await??;
+        Ok(Reading {
+            document,
+            superseded_by,
+            revision: rev,
+            frontmatter,
+            body,
+            envelope,
+            references,
+            as_of,
+        })
+    }
+
+    /// Every Change Log entry about a Document, oldest first.
+    pub async fn history(&self, target: &DocRef) -> Result<Vec<Entry>> {
+        let seqs = self.synced().await?.resolve(target)?.entries.clone();
+        // Building the futures first, rather than inside the stream, keeps this one `Send`.
+        let reads: Vec<_> = seqs.into_iter().map(|seq| self.entry(seq)).collect();
+        futures::stream::iter(reads)
+            .buffered(CONCURRENT_READS)
+            .try_collect()
+            .await
+    }
+
+    async fn entry(&self, seq: Seq) -> Result<Entry> {
+        self.store
+            .entry(&self.id, seq)
+            .await?
+            .ok_or(ProjectError::MissingEntry(seq))
+    }
+
+    async fn revision_file<F>(&self, doc: DocId, rev: RevId) -> Result<Revision<F>>
+    where
+        F: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let bytes = self
+            .store
+            .revision(&self.id, doc, rev)
+            .await?
+            .ok_or(ProjectError::MissingRevision { doc, rev })?;
+        let damaged = |reason: String| ProjectError::DamagedRevision { doc, rev, reason };
+        let text = std::str::from_utf8(&bytes).map_err(|error| damaged(error.to_string()))?;
+        Revision::parse(text).map_err(|error| damaged(error.to_string()))
+    }
+
+    async fn document_file(&self, doc: DocId, rev: RevId) -> Result<Revision<DocumentFrontmatter>> {
+        self.revision_file(doc, rev).await
+    }
+
+    /// Writes the derived objects. The commit stands whatever happens here.
+    async fn after_commit(
+        &self,
+        state: &ProjectState,
+        entry: &Entry,
+        old_path: Option<String>,
+    ) -> Vec<Warning> {
+        let mut warnings = Vec::new();
+        if entry.seq.0 % self.checkpoint_interval == 0
+            && let Err(error) = self.write_checkpoint(state, entry.seq).await
+        {
+            warnings.push(Warning::Checkpoint(error));
+        }
+        let writes_views = self
+            .capabilities
+            .as_ref()
+            .is_some_and(|c| c.current_view == CurrentViewSupport::ClientWrites);
+        if writes_views
+            && let Some(document) = state.document(entry.change.doc())
+            && let Err(error) = self.write_view(document, old_path).await
+        {
+            warnings.push(Warning::CurrentView(error));
+        }
+        warnings
+    }
+
+    async fn write_checkpoint(&self, state: &ProjectState, seq: Seq) -> Result<()> {
+        let bytes = state.to_checkpoint()?;
+        Ok(self.store.put_checkpoint(&self.id, seq, bytes).await?)
+    }
+
+    /// `old_path` is where the Document's view was before the commit, if it had one.
+    async fn write_view(&self, document: &Document, old_path: Option<String>) -> Result<()> {
+        let path = view_path(document);
+        let mut changes = Vec::new();
+        if let Some(old) = old_path
+            && path.as_ref() != Some(&old)
+        {
+            changes.push(CurrentViewChange::Delete { path: old });
+        }
+        if let Some(path) = path {
+            let bytes = self.render_view(document).await?.into();
+            changes.push(CurrentViewChange::Put { path, bytes });
+        }
+        Ok(self.store.write_current_view(&self.id, &changes).await?)
+    }
+
+    async fn render_view(&self, document: &Document) -> Result<String> {
+        let body = if document.kind == Kind::Journal {
+            self.render_journal(document).await?
+        } else {
+            self.document_file(document.id, document.current)
+                .await?
+                .body
+        };
+        Ok(Revision {
+            frontmatter: document.frontmatter(),
+            body,
+        }
+        .to_markdown()?)
+    }
+
+    async fn journal_entry(
+        &self,
+        journal: DocId,
+        rev: RevId,
+    ) -> Result<(RevId, Revision<EntryFrontmatter>)> {
+        Ok((rev, self.revision_file(journal, rev).await?))
+    }
+
+    /// All of a Journal's Entries under one another, each headed by its time.
+    async fn render_journal(&self, journal: &Document) -> Result<String> {
+        let reads: Vec<_> = journal
+            .revisions
+            .iter()
+            .map(|record| self.journal_entry(journal.id, record.rev))
+            .collect();
+        let entries: Vec<(RevId, Revision<EntryFrontmatter>)> = futures::stream::iter(reads)
+            .buffered(CONCURRENT_READS)
+            .try_collect()
+            .await?;
+        let mut body = String::new();
+        for (rev, file) in entries {
+            // A Revision id begins with the time it was made.
+            let at = Timestamp::try_from(rev.0.datetime()).map_err(|error| {
+                ProjectError::DamagedRevision {
+                    doc: journal.id,
+                    rev,
+                    reason: error.to_string(),
+                }
+            })?;
+            // Writing to a String cannot fail.
+            let _ = write!(body, "## {at:.0} · {rev}\n\n");
+            if let Some(corrected) = file.frontmatter.corrects {
+                let _ = write!(body, "Corrects {corrected}.\n\n");
+            }
+            body.push_str(file.body.trim_end());
+            body.push_str("\n\n");
+        }
+        Ok(body)
+    }
+}
+
+fn replay(state: &mut ProjectState, entries: &[Entry]) -> Result<()> {
+    for entry in entries {
+        state.apply(entry)?;
+    }
+    Ok(())
+}
+
+/// Where a Document's Current View lives; removed Documents have none.
+fn view_path(document: &Document) -> Option<String> {
+    document
+        .removed
+        .is_none()
+        .then(|| format!("{}/{}.md", document.kind, document.slug))
+}
+
+fn statuses(
+    repo: Option<&Repo>,
+    references: &[RepoRef],
+    pins: &[Pin],
+) -> std::result::Result<Vec<ReferenceStatus>, GitError> {
+    let mut statuses: Vec<ReferenceStatus> = Vec::new();
+    for found in references {
+        if statuses.iter().any(|status| status.path == found.path) {
+            continue;
+        }
+        let pin = pins.iter().find(|pin| pin.path == found.path);
+        statuses.push(ReferenceStatus {
+            path: found.path.clone(),
+            staleness: match pin {
+                Some(pin) => reference::staleness(repo, pin)?,
+                None => Staleness::Unverifiable,
+            },
+            pin: pin.cloned(),
+        });
+    }
+    Ok(statuses)
+}

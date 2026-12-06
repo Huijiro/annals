@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use uuid::Uuid;
 
+use crate::change::{Change, RevisionEnvelope};
+
 /// The newest Store layout this binary can write.
 pub const LAYOUT_VERSION: u32 = 1;
 
@@ -41,6 +43,11 @@ pub enum StoreError {
     InvalidKey { key: String, reason: String },
     #[error("corrupt object {key:?} in the Store: {reason}")]
     Corrupt { key: String, reason: String },
+    #[error(
+        "Change Log entry {seq} cannot be understood by this mcp-docs ({reason}), so syncing stops \
+         there. Upgrade mcp-docs"
+    )]
+    UnknownEntry { seq: Seq, reason: String },
     #[error("invalid Store URL {url:?}: {reason}")]
     InvalidUrl { url: String, reason: String },
     #[error("unsupported Store: {0}")]
@@ -202,15 +209,16 @@ ulid_id!(
 );
 
 /// One Change Log entry. Creating it is the commit.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub format: u32,
     pub seq: Seq,
     /// Lets a writer recognise its own commit after an ambiguous error. It lives in the body
     /// because a local folder cannot hold object metadata.
     pub write_id: Ulid,
-    /// Placeholder until the Change Log gets typed operations and the Revision Envelope.
-    pub payload: serde_json::Value,
+    pub change: Change,
+    pub envelope: RevisionEnvelope,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

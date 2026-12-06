@@ -17,7 +17,9 @@ async-trait = "0.1"
 bytes = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 futures = "0.3"
+jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 object_store = { version = "0.14.2", default-features = false, features = ["aws", "fs"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
 rmcp = { version = "3.12.1" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 schemars = "1.2.3"
@@ -30,6 +32,7 @@ tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "fs", "pr
 toml = "1.2.3"
 ulid = { version = "3.0.0", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
+yaml_serde = "0.10.7"
 zstd = "0.14.5"
 
 [profile.release]

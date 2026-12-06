@@ -48,7 +48,6 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - The macOS and Windows keychain and process code is only compiled by CI. CI does not run the MinIO tests, and there is no Garage test (the negative probe path uses a fake).
 - The post-commit hook (step 9) needs a way to ask `StoreCredentials` for cached keys only.
 - `store add` creates the Store marker before probing, so an unsupported provider is left with a `mcp-docs.json`.
-
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
 - Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports; the user docs (step 12) must say so.
 - The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.

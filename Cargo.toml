@@ -10,8 +10,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Huijiro/mcp-docs"
 
 [workspace.dependencies]
-mcp-docs-git = { path = "crates/git", version = "0.1.0" }
-mcp-docs-core = { path = "crates/core", version = "0.1.0" }
+annals-git = { path = "crates/git", version = "0.1.0" }
+annals-core = { path = "crates/core", version = "0.1.0" }
 anyhow = "1.0.105"
 async-trait = "0.1"
 bytes = "1"

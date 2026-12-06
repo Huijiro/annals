@@ -25,7 +25,7 @@ use super::types::{
 };
 
 /// The file at a Store's root that holds its Store ID and layout version.
-pub const MARKER: &str = "mcp-docs.json";
+pub const MARKER: &str = "annals.json";
 const PROBE_DIR: &str = "_probe";
 const CHECKPOINT_SUFFIX: &str = ".json.zst";
 const CREATE_ATTEMPTS: u32 = 4;
@@ -629,7 +629,7 @@ fn decode<T: DeserializeOwned>(key: &Key, bytes: &[u8]) -> Result<T> {
     })
 }
 
-/// Valid JSON with a format number that still does not decode is something a newer mcp-docs
+/// Valid JSON with a format number that still does not decode is something a newer annals
 /// wrote: an operation, field or value this one does not know (ADR 0009).
 fn decode_entry(key: &Key, seq: Seq, bytes: &[u8]) -> Result<Entry> {
     let Versioned { format } = decode(key, bytes)?;

@@ -1,4 +1,4 @@
-//! `mcp-docs serve` end to end: the built binary, speaking newline-delimited JSON-RPC over
+//! `annals serve` end to end: the built binary, speaking newline-delimited JSON-RPC over
 //! stdio in a temporary repository.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,7 +29,7 @@ impl World {
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(world.outside()).unwrap();
         std::fs::write(repo.join("src/auth.rs"), "fn auth() {}\n").unwrap();
-        std::fs::write(repo.join(".mcp-docs.toml"), "project = \"demo\"\n").unwrap();
+        std::fs::write(repo.join(".annals.toml"), "project = \"demo\"\n").unwrap();
         for args in [
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
@@ -71,7 +71,7 @@ impl World {
 
     fn serve(&self, cwd: &Path, args: &[&str], roots: Option<Vec<PathBuf>>) -> Client {
         let mut child = self
-            .isolated(Command::new(env!("CARGO_BIN_EXE_mcp-docs")))
+            .isolated(Command::new(env!("CARGO_BIN_EXE_annals")))
             .current_dir(cwd)
             .arg("serve")
             .args(args)
@@ -193,7 +193,7 @@ impl Client {
             json!({"protocolVersion": "2025-06-18", "capabilities": capabilities,
                    "clientInfo": {"name": "test", "version": "0"}}),
         );
-        assert_eq!(result["serverInfo"]["name"], "mcp-docs");
+        assert_eq!(result["serverInfo"]["name"], "annals");
         assert!(result["capabilities"]["tools"].is_object());
         assert!(result["capabilities"]["resources"].is_object());
         assert!(result["instructions"].as_str().unwrap().contains("`brief`"));
@@ -350,7 +350,7 @@ fn a_session_over_stdio() {
         .collect();
     assert_eq!(
         uris,
-        ["mcp-docs://demo/doc/auth", "mcp-docs://demo/journal/main"]
+        ["annals://demo/doc/auth", "annals://demo/journal/main"]
     );
     let contents = client.result("resources/read", json!({"uri": uris[0]}));
     assert_eq!(contents["contents"][0]["mimeType"], "text/markdown");
@@ -360,7 +360,7 @@ fn a_session_over_stdio() {
             .unwrap()
             .ends_with("Second.")
     );
-    let nothing = client.request("resources/read", json!({"uri": "mcp-docs://demo/doc/zzz"}));
+    let nothing = client.request("resources/read", json!({"uri": "annals://demo/doc/zzz"}));
     assert!(nothing["error"]["message"].is_string(), "{nothing}");
 
     let log = client.close();

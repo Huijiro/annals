@@ -1,8 +1,8 @@
-//! `mcp-docs move`: hand the Project over to another Store, then point this machine at it.
+//! `annals move`: hand the Project over to another Store, then point this machine at it.
 
+use annals_core::index::sqlite::SqliteIndex;
+use annals_core::ops::{MoveRequest, MoveResponse, Warning, WarningCode};
 use anyhow::{Context as _, anyhow};
-use mcp_docs_core::index::sqlite::SqliteIndex;
-use mcp_docs_core::ops::{MoveRequest, MoveResponse, Warning, WarningCode};
 
 use crate::context::Global;
 use crate::output::report;
@@ -24,7 +24,7 @@ pub async fn run(global: &Global, args: Args) -> anyhow::Result<()> {
     let config = settings.config_path.clone().ok_or_else(|| {
         anyhow!("there is no home directory to keep the User Config in. Set HOME")
     })?;
-    let engine = mcp_docs_core::ops::Engine::new(settings);
+    let engine = annals_core::ops::Engine::new(settings);
     let request = MoveRequest {
         repo_path: None,
         to: args.to,

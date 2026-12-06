@@ -22,7 +22,7 @@ pub struct Draft {
 /// new.
 pub fn compose(initial: &str) -> anyhow::Result<Draft> {
     let mut file = tempfile::Builder::new()
-        .prefix("mcp-docs-")
+        .prefix("annals-")
         .suffix(".md")
         .tempfile()
         .context("cannot create a temporary file to edit")?;

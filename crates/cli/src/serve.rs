@@ -1,11 +1,11 @@
-//! `mcp-docs serve`: the MCP server over stdio, a thin adapter over the operations layer
+//! `annals serve`: the MCP server over stdio, a thin adapter over the operations layer
 //! (spec §9). Only protocol messages go to stdout; no tracing subscriber is installed, so
 //! `rmcp` cannot write Document contents to a log.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mcp_docs_core::ops::{
+use annals_core::ops::{
     AppendJournalRequest, BriefRequest, BriefResponse, CreateRequest, Engine, HistoryRequest,
     HistoryResponse, Markdown, OpsError, ReadRequest, ReadResponse, RemoveRequest, RepinRequest,
     RestoreRequest, ReviseRequest, SearchRequest, SearchResponse, SetAdrStatusRequest,
@@ -29,7 +29,7 @@ use serde_json::Value;
 use crate::context::Global;
 
 const INSTRUCTIONS: &str = "\
-mcp-docs is this repository's working memory: Docs, ADRs and Journals kept outside git.
+annals is this repository's working memory: Docs, ADRs and Journals kept outside git.
 Call `brief` first. Before editing a file, `search` with references_path. Record progress with
 `append_journal`, and hard-to-reverse decisions as ADRs with `create`. To change a Document,
 `read` it and pass its current_revision as base_revision.";
@@ -155,7 +155,7 @@ fn reply<T: Serialize + Markdown>(response: &T) -> CallToolResult {
             result
         }
         Err(error) => failure(format!(
-            "the result could not be encoded: {error}. This is a bug in mcp-docs; report it"
+            "the result could not be encoded: {error}. This is a bug in annals; report it"
         )),
     }
 }
@@ -195,7 +195,7 @@ impl ServerHandler for Server {
                 .enable_resources()
                 .build(),
         )
-        .with_server_info(Implementation::new("mcp-docs", env!("CARGO_PKG_VERSION")))
+        .with_server_info(Implementation::new("annals", env!("CARGO_PKG_VERSION")))
         .with_instructions(INSTRUCTIONS)
     }
 
@@ -309,11 +309,11 @@ async fn workspace_roots(context: &RequestContext<RoleServer>) -> Vec<PathBuf> {
             .filter_map(|root| file_path(&root.uri))
             .collect(),
         Ok(Err(error)) => {
-            eprintln!("mcp-docs: the client would not list its roots: {error}");
+            eprintln!("annals: the client would not list its roots: {error}");
             Vec::new()
         }
         Err(_) => {
-            eprintln!("mcp-docs: the client did not list its roots in time");
+            eprintln!("annals: the client did not list its roots in time");
             Vec::new()
         }
     }

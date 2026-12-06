@@ -8,21 +8,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use common::{GitRepo, detached};
-use mcp_docs_core::change::Change;
-use mcp_docs_core::document::{AdrStatus, DocRef, Kind, Slug};
-use mcp_docs_core::project::{
+use annals_core::change::Change;
+use annals_core::document::{AdrStatus, DocRef, Kind, Slug};
+use annals_core::project::{
     Committed, Frontmatter, NewDocument, NewEntry, Project, ProjectError, Revise, Warning,
 };
-use mcp_docs_core::reference::Staleness;
-use mcp_docs_core::state::{ProjectState, Rejection};
-use mcp_docs_core::store::{
+use annals_core::reference::Staleness;
+use annals_core::state::{ProjectState, Rejection};
+use annals_core::store::{
     AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, Entry,
     ObjectBackend, ProjectId, RemovedContent, Result, RevId, Seq, Store, StoreError, StoreId,
     SweepReport, open_store,
 };
+use async_trait::async_trait;
+use bytes::Bytes;
+use common::{GitRepo, detached};
 use object_store::ObjectStoreExt;
 use object_store::memory::InMemory;
 use object_store::path::Path;

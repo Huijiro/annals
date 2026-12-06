@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use annals_git::{GitError, Repo, normalize_remote};
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use jiff::Timestamp;
-use mcp_docs_git::{GitError, Repo, normalize_remote};
 use tokio::sync::{Mutex, MutexGuard};
 use ulid::Ulid;
 
@@ -48,8 +48,8 @@ pub enum ProjectError {
     #[error(transparent)]
     Replay(ReplayError),
     #[error(
-        "syncing stopped before Change Log entry {seq}, which this mcp-docs cannot understand \
-         ({reason}). Upgrade mcp-docs"
+        "syncing stopped before Change Log entry {seq}, which this annals cannot understand \
+         ({reason}). Upgrade annals"
     )]
     Halted { seq: Seq, reason: String },
     #[error(

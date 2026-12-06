@@ -1,4 +1,4 @@
-//! `mcp-docs hook <name>`, what the installed git hooks run (spec §11). Git is never held
+//! `annals hook <name>`, what the installed git hooks run (spec §11). Git is never held
 //! up: a hook has a few seconds, and whatever goes wrong it says so in a line and succeeds.
 //! Only the pre-push hook in block mode, on a real finding, fails. Output goes to stderr, a
 //! few lines written so that an agent running git can act on them.
@@ -9,16 +9,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use annals_core::ops::{AppendJournalRequest, Engine, PrePushMode, PushCheck, Settings};
+use annals_git::{Hook, Repo};
 use anyhow::{anyhow, bail};
-use mcp_docs_core::ops::{AppendJournalRequest, Engine, PrePushMode, PushCheck, Settings};
-use mcp_docs_git::{Hook, Repo};
 
 use crate::context::Global;
 
 const BUDGET: Duration = Duration::from_secs(3);
 const MAX_LINES: usize = 10;
 const LINE_LIMIT: usize = 240;
-const GIT_SETTING: &str = "mcp-docs.prePush";
+const GIT_SETTING: &str = "annals.prePush";
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -48,7 +48,7 @@ impl Outcome {
 pub async fn run(global: &Global, args: Args) -> anyhow::Result<()> {
     let Some(hook) = Hook::from_name(&args.name) else {
         say(&format!(
-            "mcp-docs: there is no {:?} hook; nothing was done",
+            "annals: there is no {:?} hook; nothing was done",
             args.name
         ));
         return Ok(());
@@ -73,12 +73,12 @@ pub async fn run(global: &Global, args: Args) -> anyhow::Result<()> {
             }
             if outcome.block {
                 bail!(
-                    "mcp-docs blocked the push. Update or repin the Documents above and push \
+                    "annals blocked the push. Update or repin the Documents above and push \
                      again, or skip the check with `git push --no-verify`"
                 );
             }
         }
-        Err(error) => say(&format!("mcp-docs: the {hook} hook was skipped: {error:#}")),
+        Err(error) => say(&format!("annals: the {hook} hook was skipped: {error:#}")),
     }
     Ok(())
 }
@@ -89,7 +89,7 @@ fn give_up_after(hook: Hook, budget: Duration) {
     thread::spawn(move || {
         thread::sleep(budget);
         say(&format!(
-            "mcp-docs: the {hook} hook gave up after {} s; git carries on",
+            "annals: the {hook} hook gave up after {} s; git carries on",
             budget.as_secs()
         ));
         std::process::exit(0);
@@ -140,7 +140,7 @@ async fn pre_push(settings: Settings) -> anyhow::Result<Outcome> {
     let engine = Engine::new(settings);
     let Some(check) = engine.check_push(&changed).await? else {
         return Ok(Outcome::line(
-            "mcp-docs: no local Index yet, so stale Documents were not checked; `mcp-docs brief` \
+            "annals: no local Index yet, so stale Documents were not checked; `annals brief` \
              builds it"
                 .to_owned(),
         ));
@@ -150,12 +150,12 @@ async fn pre_push(settings: Settings) -> anyhow::Result<Outcome> {
     }
     let (mode, complaint) = match mode(&repo, &engine) {
         Ok(mode) => (mode, None),
-        Err(error) => (PrePushMode::Warn, Some(format!("mcp-docs: {error:#}"))),
+        Err(error) => (PrePushMode::Warn, Some(format!("annals: {error:#}"))),
     };
     Ok(report(&check, mode == PrePushMode::Block, complaint))
 }
 
-/// `git config mcp-docs.prePush`, else `hooks.pre_push` of the User Config. The Project
+/// `git config annals.prePush`, else `hooks.pre_push` of the User Config. The Project
 /// Config holds identity only (ADR 0004).
 fn mode(repo: &Repo, engine: &Engine) -> anyhow::Result<PrePushMode> {
     match repo.config(GIT_SETTING)?.as_deref() {
@@ -171,7 +171,7 @@ fn mode(repo: &Repo, engine: &Engine) -> anyhow::Result<PrePushMode> {
 fn report(check: &PushCheck, block: bool, complaint: Option<String>) -> Outcome {
     let mut lines: Vec<String> = complaint.into_iter().collect();
     lines.push(format!(
-        "mcp-docs: {} Document(s) no longer match files in this push (Index as of entry {}):",
+        "annals: {} Document(s) no longer match files in this push (Index as of entry {}):",
         check.stale.len(),
         check.as_of
     ));
@@ -184,7 +184,7 @@ fn report(check: &PushCheck, block: bool, complaint: Option<String>) -> Outcome 
     };
     lines.extend(check.stale[..shown].iter().map(|stale| {
         format!(
-            "mcp-docs: {document} → {paths} (read: mcp-docs read {document}; re-pin or update)",
+            "annals: {document} → {paths} (read: annals read {document}; re-pin or update)",
             document = stale.document,
             paths = stale.paths
         )
@@ -192,7 +192,7 @@ fn report(check: &PushCheck, block: bool, complaint: Option<String>) -> Outcome 
     let left = check.stale.len() - shown;
     if left > 0 {
         lines.push(format!(
-            "mcp-docs: +{left} more (list them: mcp-docs search --stale-only)"
+            "annals: +{left} more (list them: annals search --stale-only)"
         ));
     }
     Outcome { lines, block }
@@ -201,12 +201,12 @@ fn report(check: &PushCheck, block: bool, complaint: Option<String>) -> Outcome 
 async fn post_commit(settings: Settings) -> anyhow::Result<Outcome> {
     let repo = Repo::discover(&settings.cwd)?;
     let (branch, commit) = tokio::task::spawn_blocking(move || {
-        Ok::<_, mcp_docs_git::GitError>((repo.current_branch()?, repo.commit_summary("HEAD")?))
+        Ok::<_, annals_git::GitError>((repo.current_branch()?, repo.commit_summary("HEAD")?))
     })
     .await??;
     if branch.is_none() {
         return Ok(Outcome::line(format!(
-            "mcp-docs: detached HEAD, so no Journal Entry for {}",
+            "annals: detached HEAD, so no Journal Entry for {}",
             commit.short
         )));
     }
@@ -221,18 +221,18 @@ async fn post_commit(settings: Settings) -> anyhow::Result<Outcome> {
     Ok(Outcome::line(
         match Engine::new(settings).append_journal(&[], request).await {
             Ok(written) => format!(
-                "mcp-docs: journalled {} in {}",
+                "annals: journalled {} in {}",
                 commit.short, written.document
             ),
-            Err(error) => format!("mcp-docs: no Journal Entry for {}: {error}", commit.short),
+            Err(error) => format!("annals: no Journal Entry for {}: {error}", commit.short),
         },
     ))
 }
 
 #[cfg(test)]
 mod tests {
-    use mcp_docs_core::ops::StaleDocument;
-    use mcp_docs_core::store::Seq;
+    use annals_core::ops::StaleDocument;
+    use annals_core::store::Seq;
 
     use super::*;
 

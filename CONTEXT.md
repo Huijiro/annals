@@ -1,4 +1,4 @@
-# mcp-docs
+# annals
 
 Working memory for coding agents (docs, ADRs, journals) that belongs to a repository but lives outside its git history, so it neither goes stale in the tree nor needs follow-up commits.
 
@@ -19,7 +19,7 @@ The mechanism a Store is kept in: an S3-compatible bucket or a local folder in v
 _Avoid_: driver, provider (that is the S3 vendor), adapter
 
 **In-repo Store**:
-A folder Store at `.mcp-docs/` in a repository's main worktree, shared by all its worktrees and never committed. It holds exactly one Project.
+A folder Store at `.annals/` in a repository's main worktree, shared by all its worktrees and never committed. It holds exactly one Project.
 _Avoid_: local store, project folder
 
 **Revision**:

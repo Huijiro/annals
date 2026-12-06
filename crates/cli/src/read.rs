@@ -1,8 +1,8 @@
 //! The commands that only look: `brief`, `search`, `read`, `history` and `log`.
 
-use mcp_docs_core::document::{AdrStatus, Kind};
-use mcp_docs_core::ops::{BriefRequest, HistoryRequest, LogRequest, ReadRequest, SearchRequest};
-use mcp_docs_core::store::Seq;
+use annals_core::document::{AdrStatus, Kind};
+use annals_core::ops::{BriefRequest, HistoryRequest, LogRequest, ReadRequest, SearchRequest};
+use annals_core::store::Seq;
 
 use crate::context::Global;
 use crate::output::show;

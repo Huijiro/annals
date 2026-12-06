@@ -3,8 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use annals_core::skill::{AGENTS_SKILL, CLAUDE_SKILL, CURSOR_RULE, Header, Skill, hash, stamp};
 use anyhow::Context as _;
-use mcp_docs_core::skill::{AGENTS_SKILL, CLAUDE_SKILL, CURSOR_RULE, Header, Skill, hash, stamp};
 
 use super::{Plan, read_optional};
 
@@ -54,7 +54,7 @@ fn cursor_rule(skill: &str) -> String {
     let description = frontmatter
         .lines()
         .find(|line| line.starts_with("description:"))
-        .unwrap_or("description: mcp-docs project memory");
+        .unwrap_or("description: annals project memory");
     format!("---\n{description}\nalwaysApply: false\n---\n{body}")
 }
 
@@ -88,7 +88,7 @@ fn install(root: &Path, location: &str, content: &str, plan: &mut Plan) -> io::R
         && version > VERSION
     {
         plan.note(format!(
-            "{location} is v{version}, newer than this mcp-docs ships (v{VERSION}); left alone"
+            "{location} is v{version}, newer than this annals ships (v{VERSION}); left alone"
         ));
         return Ok(());
     }
@@ -125,11 +125,11 @@ mod tests {
     #[test]
     fn the_skill_is_short_and_has_its_frontmatter() {
         assert!(SKILL.lines().count() <= 150, "{}", SKILL.lines().count());
-        assert!(SKILL.starts_with("---\nname: mcp-docs\ndescription: "));
+        assert!(SKILL.starts_with("---\nname: annals\ndescription: "));
         let rule = cursor_rule(SKILL);
         assert!(rule.starts_with("---\ndescription: "), "{rule}");
         assert!(
-            rule.contains("\nalwaysApply: false\n---\n\n# mcp-docs"),
+            rule.contains("\nalwaysApply: false\n---\n\n# annals"),
             "{rule}"
         );
     }

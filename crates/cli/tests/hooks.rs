@@ -64,7 +64,7 @@ fn a_push_that_leaves_a_document_stale_is_reported() {
     assert!(said.contains("Index as of entry 1"), "{said}");
     assert!(
         said.contains(
-            "mcp-docs: doc/auth → src/auth.rs changed (read: mcp-docs read doc/auth; re-pin or \
+            "annals: doc/auth → src/auth.rs changed (read: annals read doc/auth; re-pin or \
              update)"
         ),
         "{said}"
@@ -73,19 +73,19 @@ fn a_push_that_leaves_a_document_stale_is_reported() {
     // A push that touches nothing referenced says nothing.
     world.write("README.md", "x\n");
     world.commit("readme");
-    assert!(!push(&world).ok().stderr().contains("mcp-docs"));
+    assert!(!push(&world).ok().stderr().contains("annals"));
 
     // Once repinned, the same files can go without a word.
     world.write("src/auth.rs", "fn auth() { again() }\n");
     world.run(&["repin", "doc/auth"]).ok();
     world.commit("again");
-    assert!(!push(&world).ok().stderr().contains("mcp-docs"));
+    assert!(!push(&world).ok().stderr().contains("annals"));
 }
 
 #[test]
 fn block_mode_stops_only_a_push_with_a_stale_document() {
     let world = pushed_world();
-    world.git(&["config", "mcp-docs.prePush", "block"]);
+    world.git(&["config", "annals.prePush", "block"]);
     world.write("README.md", "x\n");
     world.commit("readme");
     push(&world).ok();
@@ -101,10 +101,10 @@ fn block_mode_stops_only_a_push_with_a_stale_document() {
     );
 
     // The User Config says the same for every repository; git config wins over it.
-    world.git(&["config", "--unset", "mcp-docs.prePush"]);
+    world.git(&["config", "--unset", "annals.prePush"]);
     world.user_config("[hooks]\npre_push = \"block\"\n");
     assert_ne!(push(&world).code(), Some(0));
-    world.git(&["config", "mcp-docs.prePush", "blok"]);
+    world.git(&["config", "annals.prePush", "blok"]);
     let said = push(&world).ok().stderr();
     assert!(said.contains("use warn or block"), "{said}");
 }
@@ -124,14 +124,14 @@ fn a_long_report_fits_in_ten_lines_and_covers_directories() {
     world
         .pipe(&["journal", "saw [it](repo:src/auth.rs)"], "")
         .ok();
-    world.git(&["config", "mcp-docs.prePush", "block"]);
+    world.git(&["config", "annals.prePush", "block"]);
     change(&world, "fn auth() { changed() }\n");
     let refused = push(&world);
     let said: Vec<String> = lines(&refused)
         .into_iter()
-        .filter(|line| line.contains("mcp-docs"))
+        .filter(|line| line.contains("annals"))
         .collect();
-    // git adds its own "failed to push" line, which does not name mcp-docs.
+    // git adds its own "failed to push" line, which does not name annals.
     assert_eq!(said.len(), 10, "{}", refused.stderr());
     assert!(said[0].contains("13 Document(s)"), "{said:?}");
     assert!(said[8].contains("+6 more"), "{said:?}");
@@ -142,7 +142,7 @@ fn a_long_report_fits_in_ten_lines_and_covers_directories() {
 fn the_pre_push_hook_reads_only_git_and_the_index() {
     let world = pushed_world();
     // With the Change Log gone, the report still comes from the Index.
-    std::fs::remove_dir_all(world.repo().join(".mcp-docs/projects")).unwrap();
+    std::fs::remove_dir_all(world.repo().join(".annals/projects")).unwrap();
     world.write("src/auth.rs", "changed\n");
     world.commit("change");
     let head = world.git(&["rev-parse", "HEAD"]).stdout();
@@ -157,7 +157,7 @@ fn the_pre_push_hook_reads_only_git_and_the_index() {
         .ok();
     assert!(ran.stderr().contains("doc/auth"), "{}", ran.stderr());
     assert!(
-        !world.exists(".mcp-docs/projects"),
+        !world.exists(".annals/projects"),
         "the Store was not touched"
     );
 
@@ -179,7 +179,7 @@ fn the_pre_push_hook_reads_only_git_and_the_index() {
     // pre-commit keeps git's input to itself and sets variables.
     let ran = world.run_in(&world.repo(), &["hook", "pre-push"], "");
     assert_eq!(ran.ok().stderr(), "");
-    let mut command = world.command(Path::new(env!("CARGO_BIN_EXE_mcp-docs")), &world.repo());
+    let mut command = world.command(Path::new(env!("CARGO_BIN_EXE_annals")), &world.repo());
     let ran = Ran(command
         .args(["hook", "pre-push"])
         .env("PRE_COMMIT", "1")
@@ -206,8 +206,8 @@ fn whatever_goes_wrong_a_hook_says_one_line_and_succeeds() {
         "{}",
         none.stderr()
     );
-    assert!(!world.exists(".mcp-docs"), "the hook creates nothing");
-    assert!(!world.path("cache/mcp-docs").exists());
+    assert!(!world.exists(".annals"), "the hook creates nothing");
+    assert!(!world.path("cache/annals").exists());
 
     for (args, input) in [
         (&["hook", "pre-push"][..], "nonsense\n"),
@@ -269,7 +269,7 @@ fn the_post_commit_hook_journals_each_commit() {
     world.write("src/auth.rs", "changed\n");
     let committed = world.commit(&format!("feat: {WORD}"));
     let said = committed.stderr();
-    assert!(said.contains("mcp-docs: journalled "), "{said}");
+    assert!(said.contains("annals: journalled "), "{said}");
     assert!(said.contains(" in journal/main"), "{said}");
     let entries = journal(&world);
     assert_eq!(entries.len(), 1, "{entries:?}");
@@ -290,7 +290,7 @@ fn the_post_commit_hook_journals_each_commit() {
         "{}",
         committed.stderr()
     );
-    assert!(!side.join(".mcp-docs").exists());
+    assert!(!side.join(".annals").exists());
 
     world.git(&["switch", "--quiet", "--detach"]);
     let committed = world.commit("loose");
@@ -304,7 +304,7 @@ fn the_post_commit_hook_journals_each_commit() {
 #[test]
 fn the_post_commit_hook_never_asks_for_credentials() {
     let world = World::bare();
-    world.write(".mcp-docs.toml", "project = \"demo\"\n");
+    world.write(".annals.toml", "project = \"demo\"\n");
     world.fake("asked", "echo asked >> \"$HOME/asked\"\nexit 1");
     world.user_config(
         "default_store = \"bucket\"\n[stores.bucket]\nurl = \"s3://bucket/prefix\"\n\
@@ -341,7 +341,7 @@ fn an_existing_git_hook_keeps_working_beside_ours() {
     world.setup(&["--hooks", "pre-push", "--no-mcp"]);
     let hook = world.read(PRE_PUSH);
     assert!(
-        hook.starts_with("#!/bin/sh\n# >>> mcp-docs pre-push >>>\n"),
+        hook.starts_with("#!/bin/sh\n# >>> annals pre-push >>>\n"),
         "{hook}"
     );
     assert!(hook.ends_with("echo theirs >&2\nexit 0\n"), "{hook}");
@@ -361,11 +361,11 @@ fn an_existing_git_hook_keeps_working_beside_ours() {
     world.setup(&["--no-mcp"]);
     assert_eq!(world.read(PRE_PUSH), hook);
 
-    // Without mcp-docs installed, the hook gets out of the way.
-    std::fs::remove_file(world.path("bin/mcp-docs")).unwrap();
+    // Without annals installed, the hook gets out of the way.
+    std::fs::remove_file(world.path("bin/annals")).unwrap();
     change(&world, "changed again\n");
     let said = push(&world).ok().stderr();
-    assert!(!said.contains("mcp-docs"), "{said}");
+    assert!(!said.contains("annals"), "{said}");
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn each_hook_manager_gets_the_hook_its_own_way() {
     assert!(
         husky
             .read(".husky/pre-push")
-            .contains("mcp-docs hook pre-push")
+            .contains("annals hook pre-push")
     );
     assert!(husky.executable(".husky/pre-push"));
     assert!(!husky.exists(PRE_PUSH));
@@ -426,7 +426,7 @@ fn each_hook_manager_gets_the_hook_its_own_way() {
         let said = world.setup(&["--hooks", "pre-push,post-commit"]).stdout();
         let after = world.read(file);
         assert!(after.contains(expected), "{after}");
-        assert!(after.contains("mcp-docs hook post-commit"), "{after}");
+        assert!(after.contains("annals hook post-commit"), "{after}");
         assert!(before.lines().all(|line| after.contains(line)), "{after}");
         assert!(said.contains(follow_up), "{said}");
         assert!(!world.exists(PRE_PUSH) && !world.executable(file));
@@ -464,8 +464,8 @@ fn hooks_installed_from_a_linked_worktree_are_shared_by_all() {
         .ok();
     assert!(world.executable(PRE_PUSH));
     assert!(
-        !world.repo().join(".mcp-docs.toml").exists(),
+        !world.repo().join(".annals.toml").exists(),
         "files stay in the worktree"
     );
-    assert!(world.path("side/.mcp-docs.toml").exists());
+    assert!(world.path("side/.annals.toml").exists());
 }

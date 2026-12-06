@@ -10,12 +10,12 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use jiff::Timestamp;
-use mcp_docs_core::credentials::{
+use annals_core::credentials::{
     CacheLocation, CredentialError, CredentialsConfig, Host, Keys, Scope, StoreCredentials, fetch,
     wrangler_accounts,
 };
-use mcp_docs_core::store::StoreId;
+use annals_core::store::StoreId;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -213,7 +213,7 @@ async fn keychain_entries_hold_the_whole_process_json() {
     assert_eq!(keys.access_key_id, KEY_ID);
     assert_eq!(
         world.calls("secret-tool"),
-        ["lookup service mcp-docs account my-r2"]
+        ["lookup service annals account my-r2"]
     );
 
     world.fake("secret-tool", "exit 1");
@@ -428,7 +428,7 @@ async fn r2_token_mints_keys_limited_to_the_prefix() {
     world.host.cloudflare_api = api.url.clone();
     let table = r#"{ helper = "r2-token", account_id = "acct", token = { env = "CF" } }"#;
     let keys = world
-        .fetch(table, Some(&scope("team/mcp-docs")))
+        .fetch(table, Some(&scope("team/annals")))
         .await
         .unwrap();
     assert_eq!(keys.session_token.as_deref(), Some(SESSION));
@@ -441,7 +441,7 @@ async fn r2_token_mints_keys_limited_to_the_prefix() {
     assert_eq!(
         minting.body,
         json!({ "bucket": "bkt", "parentAccessKeyId": "tokenid", "permission": "object-read-write",
-                "ttlSeconds": 3600, "prefixes": ["team/mcp-docs/"] })
+                "ttlSeconds": 3600, "prefixes": ["team/annals/"] })
     );
 
     // A Store at the root of its bucket has no prefix to limit to.
@@ -497,10 +497,7 @@ async fn wrangler_mints_with_its_login_and_a_parent_id() {
     world.fake("wrangler", &prints(&printed));
     let api = Api::serve(cloudflare);
     world.host.cloudflare_api = api.url.clone();
-    let keys = world
-        .fetch(WRANGLER, Some(&scope("mcp-docs")))
-        .await
-        .unwrap();
+    let keys = world.fetch(WRANGLER, Some(&scope("annals"))).await.unwrap();
     assert_eq!(keys.access_key_id, KEY_ID);
     about_an_hour_away(&keys);
     // `--env-file` stops a `.env` file from choosing another token.
@@ -512,7 +509,7 @@ async fn wrangler_mints_with_its_login_and_a_parent_id() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].authorization, format!("Bearer {TOKEN}"));
     assert_eq!(requests[0].body["parentAccessKeyId"], "parent");
-    assert_eq!(requests[0].body["prefixes"], json!(["mcp-docs/"]));
+    assert_eq!(requests[0].body["prefixes"], json!(["annals/"]));
 
     world.host.cloudflare_api = Api::serve(|_| refused(401, 10002, "Unauthorized")).url;
     let error = world.fetch(WRANGLER, Some(&scope(""))).await.unwrap_err();

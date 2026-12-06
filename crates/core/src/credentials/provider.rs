@@ -124,12 +124,12 @@ impl StoreCredentials {
                 "the User Config records no store_id for this Store, so cached keys cannot be \
                  found"
                     .to_owned(),
-                "Add the Store with `mcp-docs store add`, which records it",
+                "Add the Store with `annals store add`, which records it",
             ),
-            (Some(_), Some(problem)) => (problem.clone(), "Run `mcp-docs brief` and retry"),
+            (Some(_), Some(problem)) => (problem.clone(), "Run `annals brief` and retry"),
             (Some(_), None) => (
                 "it holds no usable keys for this Store".to_owned(),
-                "Run `mcp-docs brief` to fetch them",
+                "Run `annals brief` to fetch them",
             ),
         };
         CredentialError::new("the shared credential cache", problem, next)

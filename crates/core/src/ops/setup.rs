@@ -1,7 +1,7 @@
-//! Choosing a Project id for `mcp-docs setup`, and checking it against the Store (spec §2).
+//! Choosing a Project id for `annals setup`, and checking it against the Store (spec §2).
 //! Nothing here writes: use a read-only [`Engine`], so that no Store is created either.
 
-use mcp_docs_git::{Repo, normalize_remote};
+use annals_git::{Repo, normalize_remote};
 
 use super::config::UserConfig;
 use super::engine::Engine;

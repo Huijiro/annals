@@ -45,7 +45,7 @@ pub enum Rejection {
     NotRemoved { doc: DocId },
     #[error(
         "Document {doc} cannot come back as {kind}/{slug}: Document {by} has taken that Slug \
-         since. Restore it under a new one, by giving `slug` (`mcp-docs restore {doc} --slug \
+         since. Restore it under a new one, by giving `slug` (`annals restore {doc} --slug \
          <new>`)"
     )]
     RestoreSlugTaken {
@@ -79,8 +79,8 @@ pub enum Rejection {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReplayError {
     #[error(
-        "Change Log entry {seq} has format {found}, but this mcp-docs only understands up to \
-         {ENTRY_FORMAT}. Upgrade mcp-docs"
+        "Change Log entry {seq} has format {found}, but this annals only understands up to \
+         {ENTRY_FORMAT}. Upgrade annals"
     )]
     NewerFormat { seq: Seq, found: u32 },
     #[error("Change Log entry {seq} moved the Project to Store {to}")]
@@ -92,7 +92,7 @@ pub enum ReplayError {
     OutOfOrder { head: Option<Seq>, found: Seq },
     #[error(
         "Change Log entry {seq} breaks the commit rule ({rejection}), so replay stops there. \
-         Upgrade mcp-docs, or check the Store for damage"
+         Upgrade annals, or check the Store for damage"
     )]
     Invalid { seq: Seq, rejection: Rejection },
 }

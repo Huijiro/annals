@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use mcp_docs_core::index::Index;
-use mcp_docs_core::index::sqlite::SqliteIndex;
-use mcp_docs_core::ops::{Engine, IndexFactory, Settings};
+use annals_core::index::Index;
+use annals_core::index::sqlite::SqliteIndex;
+use annals_core::ops::{Engine, IndexFactory, Settings};
 
 #[derive(Debug, clap::Args)]
 pub struct Global {

@@ -45,7 +45,7 @@ gh issue view <number> -R Huijiro/mcp-docs --json id --jq .id
 - **Frontier:** open sub-issues of the map with no assignee and no open blockers, in sub-issue order:
 
   ```sh
-  gh api graphql -f query='query($n:Int!){ repository(owner:"Huijiro",name:"mcp-docs"){ issue(number:$n){ subIssues(first:100){ nodes{ number title state assignees(first:1){totalCount} blockedBy(first:20){ nodes{ state } } } } } } }' -F n=<MAP_NUMBER> \
+  gh api graphql -f query='query($n:Int!){ repository(owner:"Huijiro",name:"annals"){ issue(number:$n){ subIssues(first:100){ nodes{ number title state assignees(first:1){totalCount} blockedBy(first:20){ nodes{ state } } } } } } }' -F n=<MAP_NUMBER> \
     --jq '.data.repository.issue.subIssues.nodes[] | select(.state=="OPEN" and .assignees.totalCount==0 and ([.blockedBy.nodes[] | select(.state=="OPEN")] | length)==0) | "#\(.number) \(.title)"'
   ```
 

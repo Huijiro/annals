@@ -7,12 +7,12 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 /// `.agents/skills/`, `.claude/skills/` and `.cursor/rules/`, relative to the repository root.
-pub const AGENTS_SKILL: &str = ".agents/skills/mcp-docs/SKILL.md";
-pub const CLAUDE_SKILL: &str = ".claude/skills/mcp-docs/SKILL.md";
-pub const CURSOR_RULE: &str = ".cursor/rules/mcp-docs.mdc";
+pub const AGENTS_SKILL: &str = ".agents/skills/annals/SKILL.md";
+pub const CLAUDE_SKILL: &str = ".claude/skills/annals/SKILL.md";
+pub const CURSOR_RULE: &str = ".cursor/rules/annals.mdc";
 pub const LOCATIONS: [&str; 3] = [AGENTS_SKILL, CLAUDE_SKILL, CURSOR_RULE];
 
-const HEADER_START: &str = "<!-- mcp-docs skill v";
+const HEADER_START: &str = "<!-- annals skill v";
 const HASH_START: &str = ", sha256:";
 const HEADER_END: &str = " -->";
 
@@ -108,7 +108,7 @@ mod tests {
     fn a_stamped_skill_reads_back_as_unedited() {
         let stamped = stamp(CONTENT, 3);
         assert!(
-            stamped.starts_with("---\nname: x\n---\n<!-- mcp-docs skill v3, sha256:"),
+            stamped.starts_with("---\nname: x\n---\n<!-- annals skill v3, sha256:"),
             "{stamped}"
         );
         let skill = Skill::parse(&stamped);
@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn content_without_frontmatter_is_stamped_at_the_top() {
         let stamped = stamp("# Body\n", 1);
-        assert!(stamped.starts_with("<!-- mcp-docs skill v1,"), "{stamped}");
+        assert!(stamped.starts_with("<!-- annals skill v1,"), "{stamped}");
         assert_eq!(Skill::parse(&stamped).content, "# Body\n");
     }
 

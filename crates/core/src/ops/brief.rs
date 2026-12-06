@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::path::PathBuf;
 
-use mcp_docs_git::Repo;
+use annals_git::Repo;
 
 use super::Result;
 use super::engine::Engine;
@@ -152,7 +152,7 @@ async fn skill_note(repo: &Repo, version: u32) -> Result<Option<String>> {
     let root = repo.root().to_owned();
     let found = tokio::task::spawn_blocking(move || skill::outdated(&root, version)).await?;
     Ok(found.map(|(location, installed)| {
-        format!("Skill v{installed} at {location} is older than v{version}: run `mcp-docs setup`")
+        format!("Skill v{installed} at {location} is older than v{version}: run `annals setup`")
     }))
 }
 

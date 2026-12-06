@@ -7,10 +7,10 @@ use super::host::Host;
 #[cfg(not(windows))]
 use super::process;
 
-/// The keychain service under which users store secrets for mcp-docs.
-const SERVICE: &str = "mcp-docs";
+/// The keychain service under which users store secrets for annals.
+const SERVICE: &str = "annals";
 
-/// The secret stored under the `mcp-docs` service for `account`, without its final newline.
+/// The secret stored under the `annals` service for `account`, without its final newline.
 #[cfg(not(windows))]
 pub(super) async fn read(host: &Host, account: &str) -> Result<String, CredentialError> {
     let argv: Vec<&str> = if cfg!(target_os = "macos") {

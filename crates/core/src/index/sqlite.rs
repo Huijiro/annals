@@ -103,7 +103,7 @@ pub struct SqliteIndex {
 }
 
 impl SqliteIndex {
-    /// Where a Project's Index lives: `<cache>/mcp-docs/index/<store-id>/<project>.db`, with
+    /// Where a Project's Index lives: `<cache>/annals/index/<store-id>/<project>.db`, with
     /// `<cache>` being `$XDG_CACHE_HOME` or `~/.cache`. Each `/` of the Project id is written
     /// as `%2F`; a Project id cannot contain `%`, so no two ids share a file.
     pub fn default_path(store: StoreId, project: &ProjectId) -> Result<PathBuf, IndexError> {
@@ -553,12 +553,12 @@ fn path_in(
     project: &ProjectId,
 ) -> Result<PathBuf, IndexError> {
     let cache = cache_root(cache_home, home).ok_or_else(|| IndexError::Open {
-        path: "~/.cache/mcp-docs/index".to_owned(),
+        path: "~/.cache/annals/index".to_owned(),
         reason: "there is no home directory; set XDG_CACHE_HOME".to_owned(),
     })?;
     let file = format!("{}.db", project.as_str().replace('/', "%2F"));
     Ok(cache
-        .join("mcp-docs/index")
+        .join("annals/index")
         .join(store.to_string())
         .join(file))
 }
@@ -677,7 +677,7 @@ fn apply(connection: &mut Connection, batch: &Batch) -> Result<Applied, Failure>
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if schema_version(&transaction)? != SCHEMA_VERSION {
         return Err(IndexError::Database(
-            "another version of mcp-docs has rebuilt the Index; restart this one".to_owned(),
+            "another version of annals has rebuilt the Index; restart this one".to_owned(),
         )
         .into());
     }
@@ -1176,7 +1176,7 @@ mod tests {
     fn the_default_path_is_under_the_cache_directory() {
         let store = StoreId(Uuid::nil());
         let project = ProjectId::new("github.com/owner/repo").unwrap();
-        let tail = format!("mcp-docs/index/{store}/github.com%2Fowner%2Frepo.db");
+        let tail = format!("annals/index/{store}/github.com%2Fowner%2Frepo.db");
         let path = |cache: Option<&str>| {
             path_in(
                 cache.map(OsString::from),

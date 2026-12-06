@@ -6,12 +6,12 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use annals_core::document::{AdrStatus, DocRef, Kind, Slug};
+use annals_core::index::sqlite::SqliteIndex;
+use annals_core::index::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery};
+use annals_core::project::{Committed, NewDocument, NewEntry, Project, Revise, WriteContext};
+use annals_core::store::{DocId, ProjectId, RevId, Seq, Store, open_store};
 use common::{GitRepo, detached};
-use mcp_docs_core::document::{AdrStatus, DocRef, Kind, Slug};
-use mcp_docs_core::index::sqlite::SqliteIndex;
-use mcp_docs_core::index::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery};
-use mcp_docs_core::project::{Committed, NewDocument, NewEntry, Project, Revise, WriteContext};
-use mcp_docs_core::store::{DocId, ProjectId, RevId, Seq, Store, open_store};
 use rusqlite::Connection;
 use tempfile::TempDir;
 

@@ -26,7 +26,7 @@ pub struct World {
 }
 
 impl World {
-    /// A repository with one commit holding `src/auth.rs`, and no mcp-docs setup.
+    /// A repository with one commit holding `src/auth.rs`, and no annals setup.
     pub fn bare() -> Self {
         let world = Self {
             root: tempfile::tempdir().unwrap(),
@@ -36,7 +36,7 @@ impl World {
         for name in ["git", "sh", "cat", "sleep"] {
             symlink(program(name), bin.join(name)).unwrap();
         }
-        symlink(env!("CARGO_BIN_EXE_mcp-docs"), bin.join("mcp-docs")).unwrap();
+        symlink(env!("CARGO_BIN_EXE_annals"), bin.join("annals")).unwrap();
         std::fs::create_dir_all(world.path("repo/src")).unwrap();
         world.write("src/auth.rs", "fn auth() {}\n");
         world.git(&["init", "--quiet", "--initial-branch=main"]);
@@ -141,7 +141,7 @@ impl World {
 
     pub fn run_in(&self, directory: &Path, args: &[&str], input: &str) -> Ran {
         let mut child = self
-            .command(Path::new(env!("CARGO_BIN_EXE_mcp-docs")), directory)
+            .command(Path::new(env!("CARGO_BIN_EXE_annals")), directory)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -170,8 +170,8 @@ impl World {
     }
 
     pub fn user_config(&self, text: &str) {
-        std::fs::create_dir_all(self.path("config/mcp-docs")).unwrap();
-        std::fs::write(self.path("config/mcp-docs/config.toml"), text).unwrap();
+        std::fs::create_dir_all(self.path("config/annals")).unwrap();
+        std::fs::write(self.path("config/annals/config.toml"), text).unwrap();
     }
 
     /// Every file of the repository's worktree and hooks directory, with its content.

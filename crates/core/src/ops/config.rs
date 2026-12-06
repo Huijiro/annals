@@ -15,7 +15,7 @@ use crate::credentials::{CredentialsConfig, Host, StoreCredentials};
 use crate::store::{Addressing, ProjectId, S3Location, S3Settings, StoreError, StoreId};
 
 /// The committed file in a repository that names its Project.
-pub const PROJECT_CONFIG: &str = ".mcp-docs.toml";
+pub const PROJECT_CONFIG: &str = ".annals.toml";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -71,7 +71,7 @@ impl StoreConfig {
         let credentials = self.credentials.clone().ok_or_else(|| {
             StoreError::Settings(format!(
                 "the Store at {} has no `credentials` in the User Config. Add them, or set the \
-                 Store up with `mcp-docs store add`",
+                 Store up with `annals store add`",
                 self.url
             ))
         })?;
@@ -97,7 +97,7 @@ impl StoreConfig {
 }
 
 impl UserConfig {
-    /// `$XDG_CONFIG_HOME/mcp-docs/config.toml`, else under `~/.config`.
+    /// `$XDG_CONFIG_HOME/annals/config.toml`, else under `~/.config`.
     pub fn default_path() -> Option<PathBuf> {
         config_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
     }
@@ -117,7 +117,7 @@ fn config_path(xdg: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> 
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| Some(home?.join(".config")))?;
-    Some(base.join("mcp-docs").join("config.toml"))
+    Some(base.join("annals").join("config.toml"))
 }
 
 /// The Project Config holds identity only, so anything else in it is a mistake.
@@ -175,10 +175,10 @@ mod tests {
     #[test]
     fn the_user_config_honours_xdg_config_home() {
         let home = Some(PathBuf::from("/home/test"));
-        let under_home = Some(PathBuf::from("/home/test/.config/mcp-docs/config.toml"));
+        let under_home = Some(PathBuf::from("/home/test/.config/annals/config.toml"));
         assert_eq!(
             config_path(Some("/xdg".into()), home.clone()),
-            Some(PathBuf::from("/xdg/mcp-docs/config.toml"))
+            Some(PathBuf::from("/xdg/annals/config.toml"))
         );
         assert_eq!(config_path(None, home.clone()), under_home);
         assert_eq!(
@@ -195,18 +195,18 @@ mod tests {
             r#"
             default_store = "personal"
             [stores.personal]
-            url = "s3://bucket/mcp-docs"
+            url = "s3://bucket/annals"
             region = "auto"
             credentials = { helper = "wrangler", account_id = "a", parent_access_key_id = "p" }
             added_later = true
             [projects]
-            mcp-docs = "personal"
+            annals = "personal"
             "#,
         )
         .unwrap();
         assert_eq!(config.default_store.as_deref(), Some("personal"));
-        assert_eq!(config.stores["personal"].url, "s3://bucket/mcp-docs");
-        assert_eq!(config.projects["mcp-docs"], "personal");
+        assert_eq!(config.stores["personal"].url, "s3://bucket/annals");
+        assert_eq!(config.projects["annals"], "personal");
     }
 
     #[test]

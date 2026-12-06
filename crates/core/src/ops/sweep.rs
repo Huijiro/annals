@@ -22,11 +22,11 @@ use crate::store::{LAYOUT_VERSION, ProjectId, Store, StoreError, StoreId, SweepR
 const GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 const AUTOMATIC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Where this machine notes when it last swept each Store: `<cache>/mcp-docs/sweep/`. `None`
+/// Where this machine notes when it last swept each Store: `<cache>/annals/sweep/`. `None`
 /// without a home directory, and then no Store is swept by itself.
 pub(super) fn default_stamps() -> Option<PathBuf> {
     cache_root(env::var_os("XDG_CACHE_HOME"), env::home_dir())
-        .map(|cache| cache.join("mcp-docs/sweep"))
+        .map(|cache| cache.join("annals/sweep"))
 }
 
 /// What sweeping the Projects of a Store came to.
@@ -115,7 +115,7 @@ pub(super) async fn automatic(store: &Arc<dyn Store>, stamps: &Path) -> Option<W
         WarningCode::SweepFailed,
         format!(
             "leftovers in the Store were not all cleaned up, which is harmless for now. \
-             `mcp-docs store sweep` tries again: {problem}"
+             `annals store sweep` tries again: {problem}"
         ),
     ))
 }

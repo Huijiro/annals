@@ -1,4 +1,4 @@
-//! `mcp-docs store` and `mcp-docs credentials` without a terminal, in a temporary home with fake
+//! `annals store` and `annals credentials` without a terminal, in a temporary home with fake
 //! tools on a private `PATH`.
 #![cfg(unix)]
 
@@ -25,7 +25,7 @@ impl Home {
     }
 
     fn config(&self) -> String {
-        std::fs::read_to_string(self.path("config/mcp-docs/config.toml")).unwrap_or_default()
+        std::fs::read_to_string(self.path("config/annals/config.toml")).unwrap_or_default()
     }
 
     /// Written by another process, so that no test thread holds it open when it is run.
@@ -47,7 +47,7 @@ impl Home {
 
     /// Nothing of the developer's reaches the command: no tools, config or credentials.
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_mcp-docs"))
+        Command::new(env!("CARGO_BIN_EXE_annals"))
             .args(args)
             .env_clear()
             .env(
@@ -92,7 +92,7 @@ fn a_folder_store_is_added_listed_and_checked_by_flags_alone() {
     let mut mapped = add.to_vec();
     mapped.extend(["--project", "demo", "--default"]);
     succeeded(home.run(&mapped));
-    assert!(home.path("shared/mcp-docs.json").is_file());
+    assert!(home.path("shared/annals.json").is_file());
 
     let listed = json(home.run(&["store", "list"]));
     assert_eq!(listed["stores"][0]["name"], "shared");

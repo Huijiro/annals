@@ -1,7 +1,7 @@
-//! `mcp-docs import`: the repository's Markdown files as Documents.
+//! `annals import`: the repository's Markdown files as Documents.
 
-use mcp_docs_core::document::Kind;
-use mcp_docs_core::ops::{Engine, ImportRequest};
+use annals_core::document::Kind;
+use annals_core::ops::{Engine, ImportRequest};
 
 use crate::context::Global;
 use crate::output::report;

@@ -7,8 +7,8 @@ mod source;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use annals_git::Repo;
 use jiff::Timestamp;
-use mcp_docs_git::Repo;
 
 use self::plan::{Earlier, Older, Planned, plan};
 use self::source::{Draft, draft};

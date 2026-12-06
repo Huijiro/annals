@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use mcp_docs_git::Repo;
+use annals_git::Repo;
 
 use super::config::UserConfig;
 use super::engine::{Engine, Place, ignore_itself, place};

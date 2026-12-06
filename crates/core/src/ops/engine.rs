@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use mcp_docs_git::Repo;
+use annals_git::Repo;
 use tokio::sync::Mutex;
 
 use super::config::{StoreConfig, UserConfig};
@@ -216,8 +216,8 @@ impl Session {
             HaltCause::Unknown { reason } => Warning::new(
                 WarningCode::Halted,
                 format!(
-                    "showing the Project as of before Change Log entry {}, which this mcp-docs \
-                     cannot understand ({reason}). Writes are refused until you upgrade mcp-docs",
+                    "showing the Project as of before Change Log entry {}, which this annals \
+                     cannot understand ({reason}). Writes are refused until you upgrade annals",
                     halt.seq
                 ),
             ),
@@ -264,8 +264,8 @@ impl Session {
         if self.handle.store.read_only() && self.handle.store.layout_version() > LAYOUT_VERSION {
             warnings.push(Warning::new(
                 WarningCode::NewerLayout,
-                "the Store has a newer layout than this mcp-docs knows, so it is read-only. \
-                 Upgrade mcp-docs to write to it",
+                "the Store has a newer layout than this annals knows, so it is read-only. \
+                 Upgrade annals to write to it",
             ));
         }
         warnings.extend(self.warnings.iter().cloned());

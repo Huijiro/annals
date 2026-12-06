@@ -3,14 +3,14 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use annals_git::{GitError, Repo, StatusKind};
 use common::Fixture;
-use mcp_docs_git::{GitError, Repo, StatusKind};
 
 fn leftovers(git_dir: &Path) -> Vec<String> {
     fs::read_dir(git_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("mcp-docs"))
+        .filter(|name| name.starts_with("annals"))
         .collect()
 }
 
@@ -135,7 +135,7 @@ fn hash_tree_in_a_linked_worktree_and_before_any_commit() {
     let linked = fixture.base.join("linked");
     fixture.git(&["worktree", "add", "--quiet", linked.to_str().unwrap()]);
     fs::write(linked.join("src/lib.rs"), "only here\n").unwrap();
-    let repo = mcp_docs_git::Repo::discover(&linked).unwrap();
+    let repo = annals_git::Repo::discover(&linked).unwrap();
     assert_ne!(
         repo.hash_tree("src").unwrap(),
         fixture.repo().hash_tree("src").unwrap()

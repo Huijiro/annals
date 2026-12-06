@@ -1,19 +1,19 @@
-//! `mcp-docs store add | list | check | sweep`.
+//! `annals store add | list | check | sweep`.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, anyhow, bail};
-use clap::{Args, Subcommand, ValueEnum};
-use mcp_docs_core::credentials::{
+use annals_core::credentials::{
     CredentialsConfig, EnvCredentials, FieldLabels, Helper, Host, SecretSource, wrangler_accounts,
 };
-use mcp_docs_core::ops::{StoreConfig, SweepRequest, SweepResponse, UserConfig};
-use mcp_docs_core::store::{
+use annals_core::ops::{StoreConfig, SweepRequest, SweepResponse, UserConfig};
+use annals_core::store::{
     Addressing, MARKER, ObjectBackend, Preset, PresetInput, ProjectId, S3Location, Store as _,
     StoreId, folder_of, open_s3,
 };
+use anyhow::{Context as _, anyhow, bail};
+use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -21,7 +21,7 @@ use crate::context::Global;
 use crate::credentials_cmd::{CLOUDFLARE_TOKEN_ENV, TokenArgs};
 use crate::output;
 
-const DEFAULT_PREFIX: &str = "mcp-docs";
+const DEFAULT_PREFIX: &str = "annals";
 
 #[derive(Subcommand)]
 pub enum StoreCommand {
@@ -877,7 +877,7 @@ fn list(json: bool) -> anyhow::Result<()> {
     }
     if listing.stores.is_empty() {
         println!(
-            "No Stores in {}. Every Project uses its In-repo Store; add one with `mcp-docs \
+            "No Stores in {}. Every Project uses its In-repo Store; add one with `annals \
              store add`",
             listing.config
         );
@@ -930,7 +930,7 @@ async fn check(name: Option<&str>, json: bool) -> anyhow::Result<()> {
         Some(name) => {
             let store = config.stores.get(name).ok_or_else(|| {
                 anyhow!(
-                    "{} has no Store named {name:?}. See `mcp-docs store list`",
+                    "{} has no Store named {name:?}. See `annals store list`",
                     path.display()
                 )
             })?;
@@ -1020,7 +1020,7 @@ mod tests {
         let before =
             "# mine\ndefault_store = \"old\"\n\n[stores.old]\nurl = \"file:///old\" # kept\n";
         let config = StoreConfig {
-            url: "s3://bucket/mcp-docs".to_owned(),
+            url: "s3://bucket/annals".to_owned(),
             store_id: Some(
                 serde_json::from_str("\"00000000-0000-4000-8000-000000000001\"").unwrap(),
             ),

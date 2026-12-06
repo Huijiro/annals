@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "mcp-docs", version, about)]
+#[command(name = "annals", version, about)]
 struct Cli {
     #[command(flatten)]
     global: context::Global,
@@ -48,7 +48,7 @@ enum Command {
         #[command(subcommand)]
         command: store_cmd::StoreCommand,
     },
-    /// Set this repository up for mcp-docs, or bring it up to date
+    /// Set this repository up for annals, or bring it up to date
     Setup(setup::Args),
     /// Run a git hook, as the installed hooks do
     #[command(hide = true)]

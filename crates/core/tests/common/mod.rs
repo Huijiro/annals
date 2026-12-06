@@ -6,9 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use mcp_docs_core::change::Author;
-use mcp_docs_core::project::WriteContext;
-use mcp_docs_git::Repo;
+use annals_core::change::Author;
+use annals_core::project::WriteContext;
+use annals_git::Repo;
 use tempfile::TempDir;
 
 pub struct GitRepo {

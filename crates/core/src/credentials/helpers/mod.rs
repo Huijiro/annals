@@ -1,4 +1,4 @@
-//! Turning a [`CredentialsConfig`] into keys. The hidden `mcp-docs credentials <helper>`
+//! Turning a [`CredentialsConfig`] into keys. The hidden `annals credentials <helper>`
 //! commands and Stores both come through [`fetch`].
 
 mod cloudflare;
@@ -116,7 +116,7 @@ pub async fn fetch(
 fn from_env(host: &Host, from: &str, names: &EnvCredentials) -> Result<Keys, CredentialError> {
     let next = |name: &str| {
         format!(
-            "Set {name} in the environment of mcp-docs. MCP clients may start servers with \
+            "Set {name} in the environment of annals. MCP clients may start servers with \
              fewer variables than your shell has"
         )
     };
@@ -167,7 +167,7 @@ async fn secret(host: &Host, from: &str, source: &SecretSource) -> Result<String
             CredentialError::new(
                 from,
                 format!("{name} is not set"),
-                format!("Set {name} in the environment of mcp-docs"),
+                format!("Set {name} in the environment of annals"),
             )
         }),
         SecretSource::Keychain(account) => keychain::read(host, account).await,

@@ -25,7 +25,7 @@ impl World {
         std::fs::create_dir_all(world.outside()).unwrap();
         std::fs::create_dir_all(world.temp()).unwrap();
         std::fs::write(repo.join("src/auth.rs"), "fn auth() {}\n").unwrap();
-        std::fs::write(repo.join(".mcp-docs.toml"), "project = \"demo\"\n").unwrap();
+        std::fs::write(repo.join(".annals.toml"), "project = \"demo\"\n").unwrap();
         for args in [
             &["init", "--quiet", "--initial-branch=main"][..],
             &["config", "user.name", "Test"],
@@ -75,7 +75,7 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = self.isolated(Command::new(env!("CARGO_BIN_EXE_mcp-docs")));
+        let mut command = self.isolated(Command::new(env!("CARGO_BIN_EXE_annals")));
         command.current_dir(self.repo()).args(args);
         command
     }
@@ -100,7 +100,7 @@ impl World {
     }
 
     /// Runs a command with `script`, run by `sh`, as the editor. It gets the file to edit
-    /// as `$1`, and the binary under test as `$MCP_DOCS`.
+    /// as `$1`, and the binary under test as `$ANNALS`.
     #[cfg(unix)]
     fn edit(&self, args: &[&str], script: &str) -> Ran {
         let editor = self.root.path().join("editor.sh");
@@ -108,7 +108,7 @@ impl World {
         let output = self
             .command(args)
             .env("EDITOR", format!("sh '{}'", editor.display()))
-            .env("MCP_DOCS", env!("CARGO_BIN_EXE_mcp-docs"))
+            .env("ANNALS", env!("CARGO_BIN_EXE_annals"))
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -399,7 +399,7 @@ fn a_conflict_keeps_what_was_typed() {
     world.new_doc("Notes", "First.\n");
 
     // Someone else writes while the editor is open.
-    let meanwhile = "\"$MCP_DOCS\" repin doc/notes > /dev/null\n";
+    let meanwhile = "\"$ANNALS\" repin doc/notes > /dev/null\n";
     let message = world
         .edit(
             &["edit", "doc/notes"],
@@ -536,7 +536,7 @@ fn erasing_needs_yes_without_a_terminal_and_a_sweep_can_just_look() {
     assert_eq!(history["changes"][0]["operation"], "erased");
 
     let unused = world.repo().join(
-        ".mcp-docs/projects/demo/revisions/01ARZ3NDEKTSV4RRFFQ69G5FAV/01ARZ3NDEKTSV4RRFFQ69G5FAV.md",
+        ".annals/projects/demo/revisions/01ARZ3NDEKTSV4RRFFQ69G5FAV/01ARZ3NDEKTSV4RRFFQ69G5FAV.md",
     );
     std::fs::create_dir_all(unused.parent().unwrap()).unwrap();
     std::fs::File::create(&unused)

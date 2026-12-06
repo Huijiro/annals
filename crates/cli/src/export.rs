@@ -1,13 +1,13 @@
-//! `mcp-docs export`: the Project as a plain Markdown tree (spec §10).
+//! `annals export`: the Project as a plain Markdown tree (spec §10).
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use annals_core::ops::{ExportRequest, Markdown, Meta};
+use annals_core::store::Seq;
 use anyhow::{Context as _, bail};
-use mcp_docs_core::ops::{ExportRequest, Markdown, Meta};
-use mcp_docs_core::store::Seq;
 use serde::Serialize;
 
 use crate::context::Global;

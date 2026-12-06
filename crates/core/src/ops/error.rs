@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use mcp_docs_git::GitError;
+use annals_git::GitError;
 
 use super::config::{ConfigError, PROJECT_CONFIG};
 use crate::index::IndexError;
@@ -21,7 +21,7 @@ pub enum OpsError {
     NotARepository { path: PathBuf },
     #[error(
         "cannot tell which Project this repository is: it has no {PROJECT_CONFIG} and no usable \
-         git remote, and the Store {store:?} is shared by several Projects. Run `mcp-docs setup`, \
+         git remote, and the Store {store:?} is shared by several Projects. Run `annals setup`, \
          or commit {PROJECT_CONFIG} with `project = \"<id>\"`"
     )]
     UnresolvedProject { store: String },
@@ -32,13 +32,13 @@ pub enum OpsError {
     UnnameableDirectory { name: String },
     #[error(
         "the Project id {project:?} is already taken in the Store at {url} by another \
-         repository. Choose another with `mcp-docs setup --project <id>`, or, if this repository \
+         repository. Choose another with `annals setup --project <id>`, or, if this repository \
          is that Project, commit {PROJECT_CONFIG} with `project = \"{project}\"` yourself"
     )]
     ProjectTaken { project: String, url: String },
     #[error(
         "the User Config records no store_id for the Store at {url}, so its Index cannot be \
-         found without reading the Store. Add the Store with `mcp-docs store add`"
+         found without reading the Store. Add the Store with `annals store add`"
     )]
     NoStoreId { url: String },
     #[error(
@@ -60,7 +60,7 @@ pub enum OpsError {
          write something to it first, without --read-only"
     )]
     StoreMissing { url: String },
-    #[error("this server is read-only. Restart `mcp-docs serve` without --read-only to write")]
+    #[error("this server is read-only. Restart `annals serve` without --read-only to write")]
     ReadOnly,
     /// The message says what to give instead.
     #[error("{0}")]

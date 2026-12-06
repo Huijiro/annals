@@ -2,11 +2,11 @@
 
 mod common;
 
+use annals_core::change::{Change, NewJournal, RevisionEnvelope};
+use annals_core::document::{AdrStatus, Kind, Slug};
+use annals_core::state::{ProjectState, Rejection, ReplayError};
+use annals_core::store::{DocId, ENTRY_FORMAT, Entry, RevId, Seq};
 use jiff::Timestamp;
-use mcp_docs_core::change::{Change, NewJournal, RevisionEnvelope};
-use mcp_docs_core::document::{AdrStatus, Kind, Slug};
-use mcp_docs_core::state::{ProjectState, Rejection, ReplayError};
-use mcp_docs_core::store::{DocId, ENTRY_FORMAT, Entry, RevId, Seq};
 use ulid::Ulid;
 
 fn slug(text: &str) -> Slug {

@@ -207,7 +207,7 @@ mod tests {
         let some = |bucket: &str, prefix: &str| Some((bucket.to_owned(), prefix.to_owned()));
         assert_eq!(parsed("s3://my-bucket"), some("my-bucket", ""));
         assert_eq!(parsed("s3://my-bucket/"), some("my-bucket", ""));
-        assert_eq!(parsed("s3://b.c/mcp-docs"), some("b.c", "mcp-docs"));
+        assert_eq!(parsed("s3://b.c/annals"), some("b.c", "annals"));
         assert_eq!(parsed("s3://b/a/B_2/"), some("b", "a/B_2"));
         for bad in [
             "s3://",

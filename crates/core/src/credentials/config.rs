@@ -3,7 +3,7 @@
 //! ```toml
 //! credentials = { env = { access_key_id = "MY_KEY_ID", secret_access_key = "MY_SECRET" } }
 //! credentials = { profile = "work" }
-//! credentials = { command = ["pass", "show", "mcp-docs/s3"] }
+//! credentials = { command = ["pass", "show", "annals/s3"] }
 //! credentials = { helper = "wrangler", account_id = "…", parent_access_key_id = "…" }
 //! ```
 
@@ -46,7 +46,7 @@ impl Default for EnvCredentials {
 pub enum SecretSource {
     /// The name of an environment variable.
     Env(String),
-    /// The account name of an entry under the `mcp-docs` service in the OS keychain.
+    /// The account name of an entry under the `annals` service in the OS keychain.
     Keychain(String),
     /// A command that prints the secret on one line.
     Command(Vec<String>),
@@ -388,7 +388,7 @@ mod tests {
     fn every_source_parses_and_writes_back() {
         let tables = [
             r#"{ env = { access_key_id = "A_ID", secret_access_key = "A_SECRET" } }"#,
-            r#"{ command = ["pass", "show", "mcp-docs/s3"] }"#,
+            r#"{ command = ["pass", "show", "annals/s3"] }"#,
             r#"{ helper = "aws-profile", profile = "work" }"#,
             r#"{ helper = "r2-token", account_id = "abc", token = { env = "CF_TOKEN" } }"#,
             r#"{ helper = "r2-token", account_id = "abc", token = { keychain = "cf" }, temporary = false }"#,

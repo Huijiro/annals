@@ -3,8 +3,8 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
+use annals_git::{GitError, Repo};
 use common::{Fixture, git};
-use mcp_docs_git::{GitError, Repo};
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
 const BODY: &str = "line one\nline two\nline three\nline four\nline five\n";

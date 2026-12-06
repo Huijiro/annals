@@ -1,42 +1,42 @@
-//! `mcp-docs setup` end to end, in temporary repositories.
+//! `annals setup` end to end, in temporary repositories.
 #![cfg(unix)]
 
 mod world;
 
 use world::{WORD, World};
 
-const SKILL: &str = ".agents/skills/mcp-docs/SKILL.md";
-const CLAUDE_SKILL: &str = ".claude/skills/mcp-docs/SKILL.md";
-const LINE: &str = "<!-- mcp-docs:start -->\nThis project keeps agent memory in mcp-docs; call \
-                    `brief` at session start.\n<!-- mcp-docs:end -->\n";
+const SKILL: &str = ".agents/skills/annals/SKILL.md";
+const CLAUDE_SKILL: &str = ".claude/skills/annals/SKILL.md";
+const LINE: &str = "<!-- annals:start -->\nThis project keeps agent memory in annals; call \
+                    `brief` at session start.\n<!-- annals:end -->\n";
 
 #[test]
 fn a_first_run_sets_everything_up_and_a_second_changes_nothing() {
     let world = World::bare();
     let commits = world.git(&["rev-list", "--count", "HEAD"]).stdout();
     let first = world.setup(&["--yes"]).stdout();
-    assert_eq!(world.read(".mcp-docs.toml"), "project = \"repo\"\n");
-    assert!(world.read(SKILL).starts_with("---\nname: mcp-docs\n"));
+    assert_eq!(world.read(".annals.toml"), "project = \"repo\"\n");
+    assert!(world.read(SKILL).starts_with("---\nname: annals\n"));
     assert!(
         world
             .read(SKILL)
-            .contains("\n<!-- mcp-docs skill v1, sha256:")
+            .contains("\n<!-- annals skill v1, sha256:")
     );
     assert_eq!(world.read("AGENTS.md"), LINE);
     let registered: serde_json::Value = serde_json::from_str(&world.read(".mcp.json")).unwrap();
-    assert_eq!(registered["mcpServers"]["mcp-docs"]["args"][0], "serve");
+    assert_eq!(registered["mcpServers"]["annals"]["args"][0], "serve");
     // Registering means Claude Code is used, and it reads only its own folder.
     assert_eq!(world.read(CLAUDE_SKILL), world.read(SKILL));
     assert!(world.executable(".git/hooks/pre-push"));
     assert!(!world.exists(".git/hooks/post-commit"), "opt-in");
     // Setup looks at the Store but never makes one.
-    assert!(!world.exists(".mcp-docs"));
+    assert!(!world.exists(".annals"));
     assert_eq!(
         world.git(&["rev-list", "--count", "HEAD"]).stdout(),
         commits
     );
     assert!(
-        first.contains("git add -- .mcp-docs.toml .agents/skills/mcp-docs/SKILL.md"),
+        first.contains("git add -- .annals.toml .agents/skills/annals/SKILL.md"),
         "{first}"
     );
     assert!(first.contains("git commit -m"), "{first}");
@@ -54,7 +54,7 @@ fn a_first_run_sets_everything_up_and_a_second_changes_nothing() {
 fn without_a_terminal_or_flags_nothing_optional_is_installed() {
     let world = World::bare();
     let said = world.setup(&[]).stdout();
-    assert!(world.exists(".mcp-docs.toml") && world.exists(SKILL) && world.exists("AGENTS.md"));
+    assert!(world.exists(".annals.toml") && world.exists(SKILL) && world.exists("AGENTS.md"));
     assert!(!world.exists(".mcp.json"));
     assert!(!world.exists(CLAUDE_SKILL));
     assert!(!world.exists(".git/hooks/pre-push"));
@@ -81,8 +81,8 @@ fn check_reports_and_writes_nothing() {
     assert_eq!(found.code(), Some(1), "{}", found.stderr());
     let said = found.stdout();
     for expected in [
-        "create .mcp-docs.toml",
-        "create .agents/skills/mcp-docs/SKILL.md",
+        "create .annals.toml",
+        "create .agents/skills/annals/SKILL.md",
         "create AGENTS.md",
         "register the MCP server",
         "install the pre-push hook",
@@ -91,7 +91,7 @@ fn check_reports_and_writes_nothing() {
     }
     assert!(found.stderr().contains("out of date"), "{}", found.stderr());
     assert_eq!(world.snapshot(), before);
-    assert!(!world.exists(".mcp-docs"));
+    assert!(!world.exists(".annals"));
 }
 
 #[test]
@@ -102,10 +102,10 @@ fn the_skill_goes_into_every_agent_folder() {
     world.setup(&["--no-mcp"]);
     assert!(world.exists(CLAUDE_SKILL));
     assert!(!world.exists(SKILL), "only the folders there are");
-    let rule = world.read(".cursor/rules/mcp-docs.mdc");
+    let rule = world.read(".cursor/rules/annals.mdc");
     assert!(rule.starts_with("---\ndescription: "), "{rule}");
     assert!(
-        rule.contains("alwaysApply: false\n---\n<!-- mcp-docs skill v1"),
+        rule.contains("alwaysApply: false\n---\n<!-- annals skill v1"),
         "{rule}"
     );
 
@@ -125,7 +125,7 @@ fn an_untouched_skill_is_replaced_and_an_edited_one_is_kept() {
     world.setup(&[]);
     let current = world.read(SKILL);
     // An older install, as it was written: its header's hash matches its content.
-    let old = mcp_docs_core::skill::stamp("---\nname: mcp-docs\n---\nold words\n", 0);
+    let old = annals_core::skill::stamp("---\nname: annals\n---\nold words\n", 0);
     world.write(SKILL, &old);
     let outdated = world.run(&["setup", "--check"]);
     assert_eq!(outdated.code(), Some(1));
@@ -137,12 +137,12 @@ fn an_untouched_skill_is_replaced_and_an_edited_one_is_kept() {
     let brief = world.run(&["brief"]).json();
     let text = brief["brief"].as_str().unwrap();
     assert!(
-        text.contains("Skill v0 at .agents/skills/mcp-docs/SKILL.md is older than v1"),
+        text.contains("Skill v0 at .agents/skills/annals/SKILL.md is older than v1"),
         "{text}"
     );
     world.setup(&[]);
     assert_eq!(world.read(SKILL), current);
-    assert!(!world.exists(".agents/skills/mcp-docs/SKILL.md.new"));
+    assert!(!world.exists(".agents/skills/annals/SKILL.md.new"));
     let brief = world.run(&["brief"]).json();
     assert!(!brief["brief"].as_str().unwrap().contains("older than"));
 
@@ -152,14 +152,14 @@ fn an_untouched_skill_is_replaced_and_an_edited_one_is_kept() {
     world.setup(&["--check"]);
     world.setup(&[]);
     assert_eq!(world.read(SKILL), mine);
-    assert!(!world.exists(".agents/skills/mcp-docs/SKILL.md.new"));
+    assert!(!world.exists(".agents/skills/annals/SKILL.md.new"));
 
     // Edited and behind.
     let mine = format!("{old}\n{WORD}\n");
     world.write(SKILL, &mine);
     let said = world.setup(&[]).stdout();
     assert_eq!(world.read(SKILL), mine);
-    assert_eq!(world.read(".agents/skills/mcp-docs/SKILL.md.new"), current);
+    assert_eq!(world.read(".agents/skills/annals/SKILL.md.new"), current);
     assert!(said.contains("SKILL.md.new"), "{said}");
     assert!(
         !said.contains("git add"),
@@ -179,7 +179,7 @@ fn an_untouched_skill_is_replaced_and_an_edited_one_is_kept() {
     );
 
     // A newer skill, from a teammate's newer binary, is not taken back.
-    let newer = mcp_docs_core::skill::stamp("---\nname: mcp-docs\n---\nnewer\n", 99);
+    let newer = annals_core::skill::stamp("---\nname: annals\n---\nnewer\n", 99);
     world.write(SKILL, &newer);
     world.setup(&[]);
     assert_eq!(world.read(SKILL), newer);
@@ -212,13 +212,13 @@ fn the_instruction_line_lives_between_its_markers() {
     let edited = World::bare();
     edited.write(
         "AGENTS.md",
-        "before\n<!-- mcp-docs:start -->\nold\n<!-- mcp-docs:end -->\nafter\n",
+        "before\n<!-- annals:start -->\nold\n<!-- annals:end -->\nafter\n",
     );
     edited.setup(&[]);
     assert_eq!(edited.read("AGENTS.md"), format!("before\n{LINE}after\n"));
 
     let broken = World::bare();
-    broken.write("AGENTS.md", "<!-- mcp-docs:start -->\n");
+    broken.write("AGENTS.md", "<!-- annals:start -->\n");
     let refused = broken.run(&["setup"]);
     assert_eq!(refused.code(), Some(1));
     assert!(
@@ -226,7 +226,7 @@ fn the_instruction_line_lives_between_its_markers() {
         "{}",
         refused.stderr()
     );
-    assert!(!broken.exists(".mcp-docs.toml"), "nothing is half done");
+    assert!(!broken.exists(".annals.toml"), "nothing is half done");
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn registration_keeps_the_servers_already_there() {
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["mcpServers"]["zeta"]["command"], "z");
     assert_eq!(file["mcpServers"]["alpha"]["command"], "a");
-    assert_eq!(file["mcpServers"]["mcp-docs"]["command"], "mcp-docs");
+    assert_eq!(file["mcpServers"]["annals"]["command"], "annals");
     assert_eq!(file["other"], 1);
     assert!(
         text.find("zeta").unwrap() < text.find("alpha").unwrap(),
@@ -261,7 +261,7 @@ fn registration_keeps_the_servers_already_there() {
         "{}",
         refused.stderr()
     );
-    assert!(!broken.exists(".mcp-docs.toml"));
+    assert!(!broken.exists(".annals.toml"));
     broken.setup(&["--yes", "--no-mcp"]);
     assert_eq!(broken.read(".mcp.json"), "not json");
 }
@@ -272,12 +272,12 @@ fn claude_registers_the_server_when_it_is_installed() {
     world.fake(
         "claude",
         "echo \"$*\" > ../claude-args\n\
-         echo '{\"mcpServers\":{\"mcp-docs\":{\"command\":\"mcp-docs\"}}}' > .mcp.json",
+         echo '{\"mcpServers\":{\"annals\":{\"command\":\"annals\"}}}' > .mcp.json",
     );
     world.setup(&["--yes", "--no-hooks"]);
     assert_eq!(
         std::fs::read_to_string(world.path("claude-args")).unwrap(),
-        "mcp add --scope project mcp-docs -- mcp-docs serve\n"
+        "mcp add --scope project annals -- annals serve\n"
     );
 
     let failing = World::bare();
@@ -307,7 +307,7 @@ fn the_project_id_is_the_repositorys_name_or_what_it_already_uses() {
         "git@example.invalid:Owner/The_Name.git",
     ]);
     named.setup(&[]);
-    assert_eq!(named.read(".mcp-docs.toml"), "project = \"the-name\"\n");
+    assert_eq!(named.read(".annals.toml"), "project = \"the-name\"\n");
 
     // Memory written before setup, under the id the remote implies, is not orphaned.
     let used = World::bare();
@@ -320,7 +320,7 @@ fn the_project_id_is_the_repositorys_name_or_what_it_already_uses() {
     used.pipe(&["journal", "before setup"], "").ok();
     used.setup(&[]);
     assert_eq!(
-        used.read(".mcp-docs.toml"),
+        used.read(".annals.toml"),
         "project = \"example.invalid/owner/thing\"\n"
     );
     let found = used.run(&["search", "before"]).json();
@@ -328,7 +328,7 @@ fn the_project_id_is_the_repositorys_name_or_what_it_already_uses() {
 
     let chosen = World::bare();
     chosen.setup(&["--project", "mine"]);
-    assert_eq!(chosen.read(".mcp-docs.toml"), "project = \"mine\"\n");
+    assert_eq!(chosen.read(".annals.toml"), "project = \"mine\"\n");
     let renamed = chosen.run(&["setup", "--project", "other"]);
     assert_eq!(renamed.code(), Some(1));
     assert!(
@@ -362,7 +362,7 @@ fn an_id_another_repository_holds_in_a_shared_store_is_refused() {
         "{}",
         refused.stderr()
     );
-    assert!(!second.exists(".mcp-docs.toml") && !second.exists("AGENTS.md"));
+    assert!(!second.exists(".annals.toml") && !second.exists("AGENTS.md"));
     second.setup(&["--project", "app-two"]);
 
     // The same repository, cloned again before its Project Config was committed.

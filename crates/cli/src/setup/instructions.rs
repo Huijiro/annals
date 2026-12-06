@@ -7,9 +7,9 @@ use anyhow::{Context as _, bail};
 
 use super::{Plan, read_optional};
 
-const START: &str = "<!-- mcp-docs:start -->";
-const END: &str = "<!-- mcp-docs:end -->";
-const LINE: &str = "This project keeps agent memory in mcp-docs; call `brief` at session start.";
+const START: &str = "<!-- annals:start -->";
+const END: &str = "<!-- annals:end -->";
+const LINE: &str = "This project keeps agent memory in annals; call `brief` at session start.";
 const AGENTS: &str = "AGENTS.md";
 const CLAUDE: &str = "CLAUDE.md";
 
@@ -79,7 +79,7 @@ fn with_block(text: Option<&str>) -> anyhow::Result<Option<String>> {
             new
         }
         _ => bail!(
-            "its mcp-docs markers do not pair up. Remove the stray {START} or {END} line and \
+            "its annals markers do not pair up. Remove the stray {START} or {END} line and \
              run setup again"
         ),
     };

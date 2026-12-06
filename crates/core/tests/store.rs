@@ -4,19 +4,19 @@ use std::fs::{self, File};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use futures::stream::BoxStream;
-use jiff::Timestamp;
-use mcp_docs_core::change::{Author, Change, RevisionEnvelope};
-use mcp_docs_core::credentials::{CredentialsConfig, EnvCredentials, Host, StoreCredentials};
-use mcp_docs_core::document::{DocRef, Kind, Slug};
-use mcp_docs_core::project::{NewDocument, NewEntry, Project, ProjectError, WriteContext};
-use mcp_docs_core::store::{
+use annals_core::change::{Author, Change, RevisionEnvelope};
+use annals_core::credentials::{CredentialsConfig, EnvCredentials, Host, StoreCredentials};
+use annals_core::document::{DocRef, Kind, Slug};
+use annals_core::project::{NewDocument, NewEntry, Project, ProjectError, WriteContext};
+use annals_core::store::{
     Addressing, AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION,
     ObjectBackend, ProjectId, RevId, S3Location, S3Settings, Seq, Store, StoreError, open_s3,
     open_store, s3_objects,
 };
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use jiff::Timestamp;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -53,13 +53,13 @@ impl Minio {
     fn new() -> Self {
         let url = format!(
             "s3://{}/conformance/{}",
-            setting("MCP_DOCS_MINIO_BUCKET"),
+            setting("ANNALS_MINIO_BUCKET"),
             Ulid::generate()
         );
         Self {
             location: S3Location::parse(&url).unwrap(),
             settings: S3Settings {
-                endpoint: Some(setting("MCP_DOCS_MINIO_ENDPOINT")),
+                endpoint: Some(setting("ANNALS_MINIO_ENDPOINT")),
                 region: Some("us-east-1".to_owned()),
                 addressing: Addressing::Path,
             },
@@ -69,8 +69,8 @@ impl Minio {
     /// The credentials a User Config naming these environment variables would give.
     fn credentials(&self, host: Host) -> Arc<StoreCredentials> {
         let names = EnvCredentials {
-            access_key_id: "MCP_DOCS_MINIO_ACCESS_KEY".to_owned(),
-            secret_access_key: "MCP_DOCS_MINIO_SECRET_KEY".to_owned(),
+            access_key_id: "ANNALS_MINIO_ACCESS_KEY".to_owned(),
+            secret_access_key: "ANNALS_MINIO_SECRET_KEY".to_owned(),
             session_token: None,
         };
         Arc::new(StoreCredentials::new(
@@ -187,7 +187,7 @@ async fn marker_keeps_its_id(fixture: Fixture) {
     assert_eq!(fixture.open().await.id(), first.id());
 
     let marker: serde_json::Value =
-        serde_json::from_slice(&fixture.read("mcp-docs.json").await.unwrap()).unwrap();
+        serde_json::from_slice(&fixture.read("annals.json").await.unwrap()).unwrap();
     assert_eq!(
         marker,
         json!({ "store_id": first.id(), "layout_version": 1 })
@@ -215,7 +215,7 @@ async fn newer_layout_is_read_only(fixture: Fixture) {
     let marker = json!({ "store_id": store.id(), "layout_version": 2, "added_later": true });
     fixture
         .raw()
-        .put(&Path::from("mcp-docs.json"), marker.to_string().into())
+        .put(&Path::from("annals.json"), marker.to_string().into())
         .await
         .unwrap();
 
@@ -684,7 +684,7 @@ async fn minio_refuses_wrong_credentials_and_read_only_opens_write_nothing() {
 
     let mut host = Host::current();
     host.vars.insert(
-        "MCP_DOCS_MINIO_SECRET_KEY".into(),
+        "ANNALS_MINIO_SECRET_KEY".into(),
         "THISISAVERYLONGANDVERYOBVIOUSTESTWRONGSECRET".into(),
     );
     let error = open_s3(location, settings, minio.credentials(host), true)
@@ -694,7 +694,7 @@ async fn minio_refuses_wrong_credentials_and_read_only_opens_write_nothing() {
 
     let mut host = Host::current();
     host.vars
-        .remove(std::ffi::OsStr::new("MCP_DOCS_MINIO_SECRET_KEY"));
+        .remove(std::ffi::OsStr::new("ANNALS_MINIO_SECRET_KEY"));
     let error = open_s3(location, settings, minio.credentials(host), true)
         .await
         .unwrap_err();
@@ -807,7 +807,7 @@ async fn sweep_removes_old_staging_files() {
         path
     };
     let old = [
-        stage("mcp-docs.json#1", 2 * DAY),
+        stage("annals.json#1", 2 * DAY),
         stage("projects/demo/log/00000000000000000002.json#1", 2 * DAY),
         stage("projects/demo/current/doc/a.md#12", 2 * DAY),
         stage("_probe/x#1", 2 * DAY),
@@ -834,11 +834,11 @@ async fn sweep_removes_old_staging_files() {
 #[tokio::test]
 async fn urls_open_stores() {
     let dir = tempfile::tempdir().unwrap();
-    let relative = open_store("file://nested/.mcp-docs", Some(dir.path()))
+    let relative = open_store("file://nested/.annals", Some(dir.path()))
         .await
         .unwrap();
-    let root = dir.path().join("nested/.mcp-docs");
-    assert!(root.join("mcp-docs.json").is_file());
+    let root = dir.path().join("nested/.annals");
+    assert!(root.join("annals.json").is_file());
     let absolute = open_store(&format!("file://{}", root.display()), None)
         .await
         .unwrap();
@@ -867,7 +867,7 @@ async fn urls_open_stores() {
 async fn corrupt_marker_is_reported() {
     let objects = Arc::new(InMemory::new());
     objects
-        .put(&Path::from("mcp-docs.json"), "not json".into())
+        .put(&Path::from("annals.json"), "not json".into())
         .await
         .unwrap();
     let error = ObjectBackend::open(objects, "memory").await.unwrap_err();
@@ -876,7 +876,7 @@ async fn corrupt_marker_is_reported() {
 
 #[test]
 fn project_ids_are_validated() {
-    for good in ["mcp-docs", "github.com/huijiro/mcp-docs", "a/0_b.c"] {
+    for good in ["annals", "github.com/huijiro/mcp-docs", "a/0_b.c"] {
         assert!(ProjectId::new(good).is_ok(), "{good}");
     }
     for bad in [

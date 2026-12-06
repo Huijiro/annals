@@ -2,8 +2,8 @@ mod common;
 
 use std::fs;
 
+use annals_git::{GitError, Identity, Repo};
 use common::{Fixture, configure, git};
-use mcp_docs_git::{GitError, Identity, Repo};
 
 #[test]
 fn discovers_the_root_from_a_subdirectory() {

@@ -1,4 +1,4 @@
-//! `mcp-docs import` and `mcp-docs move` end to end: the built binary against temporary
+//! `annals import` and `annals move` end to end: the built binary against temporary
 //! folder Stores, with a User Config and Index of its own.
 
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ impl World {
             ),
         )
         .unwrap();
-        world.write(".mcp-docs.toml", "project = \"demo\"\n");
+        world.write(".annals.toml", "project = \"demo\"\n");
         world.write(
             "docs/adr/0001-first.md",
             &format!("# 1. First\n\n## Status\n\nAccepted\n\n## Context\n\n{WORD}\n"),
@@ -60,7 +60,7 @@ impl World {
     }
 
     fn config(&self) -> PathBuf {
-        self.root.path().join("config/mcp-docs/config.toml")
+        self.root.path().join("config/annals/config.toml")
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -80,7 +80,7 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.isolated(Command::new(env!("CARGO_BIN_EXE_mcp-docs")))
+        self.isolated(Command::new(env!("CARGO_BIN_EXE_annals")))
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -109,7 +109,7 @@ fn import_into_the_repository_then_move_to_a_shared_store() {
 
     let planned = world.json(&["import", "--dry-run", "docs"]);
     assert_eq!(planned["documents"][0]["document"], "adr/first");
-    assert!(!world.repo().join(".mcp-docs").exists());
+    assert!(!world.repo().join(".annals").exists());
 
     let imported = world.json(&["import", "docs", "--remove"]);
     assert_eq!(imported["documents"][0]["committed"], 1);

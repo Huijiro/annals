@@ -1,5 +1,5 @@
 [package]
-name = "mcp-docs"
+name = "annals"
 description = "Repo-linked working memory for coding agents, stored outside git"
 version.workspace = true
 edition.workspace = true
@@ -8,12 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "mcp-docs"
+name = "annals"
 path = "src/main.rs"
 
 [dependencies]
-mcp-docs-core.workspace = true
-mcp-docs-git.workspace = true
+annals-core.workspace = true
+annals-git.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 # Names the Index file that `index rebuild` sets aside.

@@ -1,4 +1,4 @@
-//! `mcp-docs setup` (spec §11): the Project Config, the agent skill, the instruction line,
+//! `annals setup` (spec §11): the Project Config, the agent skill, the instruction line,
 //! MCP registration and git hooks. Everything is planned before anything is written, so that
 //! `--check` is the same run without the writing. It never commits.
 
@@ -10,14 +10,14 @@ use std::fs;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use annals_core::ops::{Engine, PROJECT_CONFIG, ProjectConfig};
+use annals_core::store::ProjectId;
+use annals_git::{Hook, HookManager, HookState, Repo};
 use anyhow::{Context as _, bail};
-use mcp_docs_core::ops::{Engine, PROJECT_CONFIG, ProjectConfig};
-use mcp_docs_core::store::ProjectId;
-use mcp_docs_git::{Hook, HookManager, HookState, Repo};
 
 use crate::context::Global;
 
-const COMMIT_MESSAGE: &str = "Set up mcp-docs agent memory";
+const COMMIT_MESSAGE: &str = "Set up annals agent memory";
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -255,7 +255,7 @@ fn check(root: &Path, repo: &Repo, manager: &HookManager, plan: Plan) -> anyhow:
     list("To do by hand:", &plan.pending);
     list("Notes:", &plan.notes);
     if outdated {
-        bail!("setup is out of date. Run `mcp-docs setup`");
+        bail!("setup is out of date. Run `annals setup`");
     }
     println!("Everything is up to date.");
     Ok(())

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mcp_docs_git::{GitError, Repo, normalize_remote};
+use annals_git::{GitError, Repo, normalize_remote};
 
 use super::config::{ProjectConfig, StoreConfig, UserConfig};
 use super::{OpsError, Result};
@@ -11,7 +11,7 @@ use crate::document::slugify;
 use crate::store::ProjectId;
 
 /// The folder of the In-repo Store, in the main worktree.
-const IN_REPO_DIR: &str = ".mcp-docs";
+const IN_REPO_DIR: &str = ".annals";
 
 #[derive(Debug)]
 pub(super) struct Resolution {

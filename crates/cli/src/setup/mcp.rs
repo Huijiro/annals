@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use super::read_optional;
 
 pub const FILE: &str = ".mcp.json";
-const SERVER: &str = "mcp-docs";
-pub const COMMAND: &str = "claude mcp add --scope project mcp-docs -- mcp-docs serve";
+const SERVER: &str = "annals";
+pub const COMMAND: &str = "claude mcp add --scope project annals -- annals serve";
 
 fn servers(root: &Path) -> anyhow::Result<Map<String, Value>> {
     let path = root.join(FILE);

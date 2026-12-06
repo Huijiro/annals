@@ -2,7 +2,7 @@
 //! pre-commit, `core.hooksPath`, or the hooks directory of git itself.
 //!
 //! What is written is always marked, so that a later run can find and update it, and always
-//! does nothing on a machine without mcp-docs, since managers' files are committed.
+//! does nothing on a machine without annals, since managers' files are committed.
 
 use std::fmt;
 use std::fs;
@@ -220,7 +220,7 @@ impl Repo {
                 directory.starts_with(self.root()) || directory.starts_with(self.common_dir());
             if *shared && !ours {
                 install.state = HookState::Manual(format!(
-                    "core.hooksPath points at {}, which other repositories share. Add `mcp-docs \
+                    "core.hooksPath points at {}, which other repositories share. Add `annals \
                      hook {hook} \"$@\"` to its {hook} script yourself",
                     directory.display()
                 ));
@@ -285,17 +285,17 @@ impl Repo {
 
 fn manual(file: &Path, hook: Hook, reason: &str) -> String {
     format!(
-        "{} {reason}. Make it run `mcp-docs hook {hook}` with git's arguments and input yourself",
+        "{} {reason}. Make it run `annals hook {hook}` with git's arguments and input yourself",
         file.display()
     )
 }
 
 fn start_marker(hook: Hook) -> String {
-    format!("# >>> mcp-docs {hook} >>>")
+    format!("# >>> annals {hook} >>>")
 }
 
 fn end_marker(hook: Hook) -> String {
-    format!("# <<< mcp-docs {hook} <<<")
+    format!("# <<< annals {hook} <<<")
 }
 
 /// The lines from the start marker to the end marker, as a range of line numbers.
@@ -304,13 +304,13 @@ fn marked(lines: &[&str], hook: Hook) -> Result<Option<(usize, usize)>, &'static
     match (at(start_marker(hook)), at(end_marker(hook))) {
         (None, None) => Ok(None),
         (Some(start), Some(end)) if start < end => Ok(Some((start, end))),
-        _ => Err("has an unmatched mcp-docs marker"),
+        _ => Err("has an unmatched annals marker"),
     }
 }
 
 /// Whether someone has already added the command themselves.
 fn runs_it(text: &str, hook: Hook) -> bool {
-    let command = format!("mcp-docs hook {hook}");
+    let command = format!("annals hook {hook}");
     text.lines()
         .any(|line| !line.trim_start().starts_with('#') && line.contains(&command))
 }
@@ -331,14 +331,14 @@ fn shell_block(hook: Hook) -> String {
         // status 1, a deliberate block, stops the push.
         Hook::PrePush => {
             "\
-# Managed by `mcp-docs setup`: names the Documents that a push leaves stale.
-if command -v mcp-docs >/dev/null 2>&1; then
-  mcp_docs_refs=$(cat)
-  printf '%s\\n' \"$mcp_docs_refs\" | mcp-docs hook pre-push \"$@\" || { [ \"$?\" -ne 1 ] || exit 1; }
-  if [ -n \"$mcp_docs_refs\" ]; then
-    exec <<MCP_DOCS_REFS
-$mcp_docs_refs
-MCP_DOCS_REFS
+# Managed by `annals setup`: names the Documents that a push leaves stale.
+if command -v annals >/dev/null 2>&1; then
+  annals_refs=$(cat)
+  printf '%s\\n' \"$annals_refs\" | annals hook pre-push \"$@\" || { [ \"$?\" -ne 1 ] || exit 1; }
+  if [ -n \"$annals_refs\" ]; then
+    exec <<ANNALS_REFS
+$annals_refs
+ANNALS_REFS
   else
     exec </dev/null
   fi
@@ -347,9 +347,9 @@ fi
         }
         Hook::PostCommit => {
             "\
-# Managed by `mcp-docs setup`: a Journal Entry for each commit.
-if command -v mcp-docs >/dev/null 2>&1; then
-  mcp-docs hook post-commit || true
+# Managed by `annals setup`: a Journal Entry for each commit.
+if command -v annals >/dev/null 2>&1; then
+  annals hook post-commit || true
 fi
 "
         }
@@ -400,7 +400,7 @@ fn command_of(hook: Hook) -> String {
         Hook::PrePush => " {0}",
         Hook::PostCommit => "",
     };
-    format!("command -v mcp-docs >/dev/null 2>&1 || exit 0; mcp-docs hook {hook}{arguments}")
+    format!("command -v annals >/dev/null 2>&1 || exit 0; annals hook {hook}{arguments}")
 }
 
 /// A YAML list or mapping entry between markers, at `indent`.
@@ -498,7 +498,7 @@ fn parses(text: &str) -> Result<(), &'static str> {
 /// Whether any string anywhere under `value` is a command that runs the hook.
 fn mentions(value: &Value, hook: Hook) -> bool {
     match value {
-        Value::String(text) => text.contains(&format!("mcp-docs hook {hook}")),
+        Value::String(text) => text.contains(&format!("annals hook {hook}")),
         Value::Sequence(items) => items.iter().any(|item| mentions(item, hook)),
         Value::Mapping(map) => map.iter().any(|(_, item)| mentions(item, hook)),
         _ => false,
@@ -523,7 +523,7 @@ fn lefthook(text: &str, hook: Hook) -> Result<Option<String>, &'static str> {
         lines
     };
     let named = || {
-        let mut entry = vec!["mcp-docs:".to_owned()];
+        let mut entry = vec!["annals:".to_owned()];
         entry.extend(settings("  "));
         entry
     };
@@ -551,7 +551,7 @@ fn lefthook(text: &str, hook: Hook) -> Result<Option<String>, &'static str> {
                 spliced(&lines, at + 1, at + 1, &yaml_block(hook, indent, &named()))
             } else if let Some(at) = under("jobs") {
                 let indent = child_indent(&lines, at).unwrap_or(child + 2);
-                let mut job = vec!["- name: mcp-docs".to_owned()];
+                let mut job = vec!["- name: annals".to_owned()];
                 job.extend(settings("  "));
                 spliced(&lines, at + 1, at + 1, &yaml_block(hook, indent, &job))
             } else {
@@ -574,8 +574,7 @@ fn lefthook(text: &str, hook: Hook) -> Result<Option<String>, &'static str> {
 fn pre_commit(text: &str, hook: Hook) -> Result<Option<String>, &'static str> {
     parses(text)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let entry =
-        format!("sh -c 'command -v mcp-docs >/dev/null 2>&1 || exit 0; mcp-docs hook {hook}'");
+    let entry = format!("sh -c 'command -v annals >/dev/null 2>&1 || exit 0; annals hook {hook}'");
     if let Some(block) = marked(&lines, hook)? {
         return Ok(update(text, &lines, block, "entry:", &entry));
     }
@@ -585,8 +584,8 @@ fn pre_commit(text: &str, hook: Hook) -> Result<Option<String>, &'static str> {
     let repo = [
         "- repo: local".to_owned(),
         "  hooks:".to_owned(),
-        format!("    - id: mcp-docs-{hook}"),
-        format!("      name: mcp-docs {hook}"),
+        format!("    - id: annals-{hook}"),
+        format!("      name: annals {hook}"),
         format!("      entry: {entry}"),
         "      language: system".to_owned(),
         format!("      stages: [{hook}]"),
@@ -684,7 +683,7 @@ mod tests {
     #[test]
     fn an_outdated_yaml_block_has_its_command_replaced() {
         let current = lefthook("", Hook::PrePush).unwrap().unwrap();
-        let old = current.replace("mcp-docs hook pre-push {0}", "mcp-docs hook pre-push");
+        let old = current.replace("annals hook pre-push {0}", "annals hook pre-push");
         assert_eq!(lefthook(&old, Hook::PrePush), Ok(Some(current)));
         let current = pre_commit("", Hook::PrePush).unwrap().unwrap();
         let old = current.replace("|| exit 0; ", "&& ");
@@ -695,7 +694,7 @@ mod tests {
     fn a_shell_script_keeps_what_it_had() {
         let before = "#!/usr/bin/env bash\nset -euo pipefail\nexec git lfs pre-push \"$@\"\n";
         let text = shell(Some(before), Hook::PrePush).unwrap().unwrap();
-        assert!(text.starts_with("#!/usr/bin/env bash\n# >>> mcp-docs pre-push >>>\n"));
+        assert!(text.starts_with("#!/usr/bin/env bash\n# >>> annals pre-push >>>\n"));
         assert!(text.ends_with("set -euo pipefail\nexec git lfs pre-push \"$@\"\n"));
         assert_eq!(shell(Some(&text), Hook::PrePush), Ok(None));
         let old = text.replace("exec </dev/null", "true");
@@ -704,15 +703,15 @@ mod tests {
         let husky = "#!/usr/bin/env sh\n. \"$(dirname -- \"$0\")/_/husky.sh\"\nnpm test\n";
         let text = shell(Some(husky), Hook::PostCommit).unwrap().unwrap();
         assert!(
-            text.contains("husky.sh\"\n# >>> mcp-docs post-commit >>>"),
+            text.contains("husky.sh\"\n# >>> annals post-commit >>>"),
             "{text}"
         );
 
         assert_eq!(
-            shell(Some("mcp-docs hook pre-push \"$@\"\n"), Hook::PrePush),
+            shell(Some("annals hook pre-push \"$@\"\n"), Hook::PrePush),
             Ok(None)
         );
         assert!(shell(Some("#!/usr/bin/env python3\n"), Hook::PrePush).is_err());
-        assert!(shell(Some("# >>> mcp-docs pre-push >>>\n"), Hook::PrePush).is_err());
+        assert!(shell(Some("# >>> annals pre-push >>>\n"), Hook::PrePush).is_err());
     }
 }

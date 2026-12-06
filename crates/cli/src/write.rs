@@ -4,13 +4,13 @@
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, bail};
-use mcp_docs_core::document::{AdrStatus, Kind};
-use mcp_docs_core::ops::{
+use annals_core::document::{AdrStatus, Kind};
+use annals_core::ops::{
     AppendJournalRequest, CreateRequest, Engine, EraseRequest, ReadRequest, ReadResponse,
     RemoveRequest, RepinRequest, RestoreRequest, ReviseRequest, SetAdrStatusRequest, WarningCode,
     WriteResponse,
 };
+use anyhow::{Context as _, bail};
 
 use crate::context::Global;
 use crate::editor::{self, Draft};
@@ -39,7 +39,7 @@ pub enum Command {
     /// Destroy the content of one Revision or Journal Entry, which cannot be undone
     ///
     /// The Change Log keeps who wrote it and that it was erased. Titles, Slugs, tags and
-    /// reasons stay in the log, and copies outside mcp-docs, such as bucket versioning,
+    /// reasons stay in the log, and copies outside annals, such as bucket versioning,
     /// backups and exports, are not reached.
     Erase(Erase),
 }
@@ -282,7 +282,7 @@ fn split_title(text: &str) -> Option<(String, String)> {
 async fn create(engine: &Engine, new: New) -> anyhow::Result<WriteResponse> {
     if new.kind == Kind::Journal {
         bail!(Usage(
-            "a Journal is not created by hand; `mcp-docs journal --journal <topic>` appends to \
+            "a Journal is not created by hand; `annals journal --journal <topic>` appends to \
              one, creating it"
                 .to_owned()
         ));

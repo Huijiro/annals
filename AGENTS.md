@@ -8,6 +8,6 @@ GitHub Issues on `Huijiro/mcp-docs`, with Wayfinder maps as native sub-issues an
 
 Single context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 
-<!-- mcp-docs:start -->
-This project keeps agent memory in mcp-docs; call `brief` at session start.
-<!-- mcp-docs:end -->
+<!-- annals:start -->
+This project keeps agent memory in annals; call `brief` at session start.
+<!-- annals:end -->

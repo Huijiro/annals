@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "mcp-docs": {
+    "annals": {
       "type": "stdio",
-      "command": "mcp-docs",
+      "command": "annals",
       "args": [
         "serve"
       ],

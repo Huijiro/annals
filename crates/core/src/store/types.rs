@@ -40,8 +40,8 @@ pub enum StoreError {
     #[error("{provider} cannot be used as a Store, because create-only writes fail: {detail}")]
     ConditionalWritesUnsupported { provider: String, detail: String },
     #[error(
-        "the Store has layout version {found}, but this mcp-docs only knows up to {supported}, so \
-         the Store is read-only. Upgrade mcp-docs to write to it"
+        "the Store has layout version {found}, but this annals only knows up to {supported}, so \
+         the Store is read-only. Upgrade annals to write to it"
     )]
     NewerLayout { found: u32, supported: u32 },
     #[error("invalid Store key {key:?}: {reason}")]
@@ -49,8 +49,8 @@ pub enum StoreError {
     #[error("corrupt object {key:?} in the Store: {reason}")]
     Corrupt { key: String, reason: String },
     #[error(
-        "Change Log entry {seq} cannot be understood by this mcp-docs ({reason}), so syncing stops \
-         there. Upgrade mcp-docs"
+        "Change Log entry {seq} cannot be understood by this annals ({reason}), so syncing stops \
+         there. Upgrade annals"
     )]
     UnknownEntry { seq: Seq, reason: String },
     #[error("invalid Store URL {url:?}: {reason}")]
@@ -63,7 +63,7 @@ pub enum StoreError {
     Credentials(#[from] CredentialError),
     #[error(
         "the Store refused access: {0}. Check that the credentials are current and may read and \
-         write this bucket and prefix, with `mcp-docs store check`"
+         write this bucket and prefix, with `annals store check`"
     )]
     AccessDenied(#[source] Box<object_store::Error>),
     #[error("Store backend error: {0}")]

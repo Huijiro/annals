@@ -8,7 +8,7 @@ use object_store::memory::InMemory;
 use super::types::{Result, StoreError};
 use super::{ObjectBackend, Store};
 
-const RESERVED_SCHEMES: [&str; 4] = ["git+ssh", "git+https", "git+file", "mcp-docs+https"];
+const RESERVED_SCHEMES: [&str; 4] = ["git+ssh", "git+https", "git+file", "annals+https"];
 
 /// Opens the Store at `url`, creating it if it does not exist yet: `file:///absolute`,
 /// `file://relative` (resolved against `base_dir`) or `memory://`. An `s3://` Store also needs
@@ -34,7 +34,7 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
         "s3" => {
             return Err(StoreError::Unsupported(
                 "an s3:// Store needs the endpoint and credentials of its User Config entry; \
-                 add one with `mcp-docs store add`"
+                 add one with `annals store add`"
                     .to_owned(),
             ));
         }

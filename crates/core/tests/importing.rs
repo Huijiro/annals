@@ -7,16 +7,16 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::GitRepo;
-use mcp_docs_core::credentials::Host;
-use mcp_docs_core::document::{AdrStatus, Kind};
-use mcp_docs_core::index::{Index, ScanIndex};
-use mcp_docs_core::ops::{
+use annals_core::credentials::Host;
+use annals_core::document::{AdrStatus, Kind};
+use annals_core::index::{Index, ScanIndex};
+use annals_core::ops::{
     Engine, FrontmatterOutput, ImportItem, ImportRequest, ImportResponse, IndexFactory, Markdown,
     OpsError, ReadResponse, Settings,
 };
-use mcp_docs_core::reference::Staleness;
-use mcp_docs_core::store::Seq;
+use annals_core::reference::Staleness;
+use annals_core::store::Seq;
+use common::GitRepo;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -40,9 +40,7 @@ impl World {
             git: GitRepo::new(),
             home: tempfile::tempdir().unwrap(),
         };
-        world
-            .git
-            .write(".mcp-docs.toml", "project = \"imported\"\n");
+        world.git.write(".annals.toml", "project = \"imported\"\n");
         world
     }
 
@@ -182,7 +180,7 @@ async fn nygard_records_keep_their_chain_numbers_and_dates() {
     assert!(
         third
             .body
-            .contains("[ADR 1](mcp-docs://imported/adr/record-decisions)"),
+            .contains("[ADR 1](annals://imported/adr/record-decisions)"),
         "{}",
         third.body
     );
@@ -255,7 +253,7 @@ async fn madr_records_and_other_markdown() {
         glossary.body,
         "[Code](repo:src/), [one file][auth], [missing](nope.md), [web]\
          (https://example.invalid/x.md), [decision]\
-         (mcp-docs://imported/adr/pick-again#why).\n\n![logo](src/logo.png)\n\n\
+         (annals://imported/adr/pick-again#why).\n\n![logo](src/logo.png)\n\n\
          [auth]: repo:src/auth.rs\n"
     );
     assert_eq!(glossary.references.len(), 2);
@@ -299,7 +297,7 @@ async fn a_dry_run_writes_nothing() {
     assert_eq!(third.committed, None);
     assert_eq!(response.removed.len(), 3);
     assert!(response.markdown().contains("Nothing was written"));
-    assert!(!world.git.full(".mcp-docs").exists());
+    assert!(!world.git.full(".annals").exists());
     assert_eq!(world.git.git(&["status", "--porcelain"]), "");
 }
 
@@ -343,7 +341,7 @@ async fn running_again_does_not_duplicate() {
             .read("adr/use-a-store")
             .await
             .body
-            .contains("(mcp-docs://imported/adr/record-decisions)")
+            .contains("(annals://imported/adr/record-decisions)")
     );
 
     let third = world.import(&["doc/adr", "notes.md"]).await;

@@ -77,10 +77,10 @@ fn default_cache(vars: &BTreeMap<OsString, OsString>, home: Option<PathBuf>) -> 
             .filter(|path| path.is_absolute())
     };
     absolute("XDG_RUNTIME_DIR")
-        .map(|runtime| runtime.join("mcp-docs"))
+        .map(|runtime| runtime.join("annals"))
         .or_else(|| {
             let cache = absolute("XDG_CACHE_HOME").or_else(|| Some(home?.join(".cache")))?;
-            Some(cache.join("mcp-docs").join("credentials"))
+            Some(cache.join("annals").join("credentials"))
         })
         .map_or(CacheLocation::Off, CacheLocation::Directory)
 }
@@ -101,15 +101,15 @@ mod tests {
         let directory = |path: &str| CacheLocation::Directory(PathBuf::from(path));
         assert_eq!(
             default_cache(&vars(&[("XDG_RUNTIME_DIR", "/run/user/1")]), home.clone()),
-            directory("/run/user/1/mcp-docs")
+            directory("/run/user/1/annals")
         );
         assert_eq!(
             default_cache(&vars(&[("XDG_RUNTIME_DIR", "relative")]), home.clone()),
-            directory("/home/test/.cache/mcp-docs/credentials")
+            directory("/home/test/.cache/annals/credentials")
         );
         assert_eq!(
             default_cache(&vars(&[("XDG_CACHE_HOME", "/cache")]), home),
-            directory("/cache/mcp-docs/credentials")
+            directory("/cache/annals/credentials")
         );
         assert_eq!(default_cache(&vars(&[]), None), CacheLocation::Off);
     }

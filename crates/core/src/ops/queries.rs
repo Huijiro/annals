@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use annals_git::Repo;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use mcp_docs_git::Repo;
 use serde::Serialize;
 use ulid::Ulid;
 
@@ -28,7 +28,7 @@ use crate::revision::Revision;
 use crate::state::{Document, ProjectState};
 use crate::store::{DocId, Entry, RevId, Seq};
 
-pub const RESOURCE_SCHEME: &str = "mcp-docs://";
+pub const RESOURCE_SCHEME: &str = "annals://";
 
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_LIMIT_MAX: u32 = 100;

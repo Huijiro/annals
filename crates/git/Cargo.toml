@@ -1,6 +1,6 @@
 [package]
-name = "mcp-docs-git"
-description = "Git access for mcp-docs, by running the user's git command"
+name = "annals-git"
+description = "Git access for annals, by running the user's git command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

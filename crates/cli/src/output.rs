@@ -5,7 +5,7 @@ use std::env;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::process::{ExitCode, ExitStatus, Stdio};
 
-use mcp_docs_core::ops::{Markdown, OpsError, Warning};
+use annals_core::ops::{Markdown, OpsError, Warning};
 use serde::Serialize;
 
 use crate::context::{Global, shell};

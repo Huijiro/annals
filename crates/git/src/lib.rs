@@ -1,4 +1,4 @@
-//! All git access for mcp-docs goes through this crate, which runs the user's `git`
+//! All git access for annals goes through this crate, which runs the user's `git`
 //! command rather than a git library (ADR 0002). Needs git 2.31 or later.
 
 mod content;

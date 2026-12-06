@@ -5,8 +5,8 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
+use annals_core::reference::{Pin, PinTarget, Staleness, pin, repo_references, staleness};
 use common::GitRepo;
-use mcp_docs_core::reference::{Pin, PinTarget, Staleness, pin, repo_references, staleness};
 
 const BODY: &str = "[auth](repo:src/auth.rs#L1) [nested](repo:src/nested/) <repo:absent.rs> \
                     <repo:src/auth.rs#login>";

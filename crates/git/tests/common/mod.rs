@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use mcp_docs_git::Repo;
+use annals_git::Repo;
 use tempfile::TempDir;
 
 pub struct Fixture {

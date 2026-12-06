@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use mcp_docs_git::{GitError, Repo};
+use annals_git::{GitError, Repo};
 
 use super::Result;
 use super::types::{ReferenceOutput, StalenessCounts, Warning, WarningCode};

@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use common::GitRepo;
-use mcp_docs_core::credentials::Host;
-use mcp_docs_core::document::{AdrStatus, slugify};
-use mcp_docs_core::index::{Index, ScanIndex};
-use mcp_docs_core::ops::{
+use annals_core::credentials::Host;
+use annals_core::document::{AdrStatus, slugify};
+use annals_core::index::{Index, ScanIndex};
+use annals_core::ops::{
     BRIEF_LIMIT, Engine, EraseRequest, ExportRequest, IndexFactory, Markdown, Operation, OpsError,
     ReadResponse, SearchResponse, Settings, SweepRequest, WarningCode, WriteResponse,
 };
-use mcp_docs_core::reference::Staleness;
-use mcp_docs_core::state::Rejection;
-use mcp_docs_core::store::{ObjectBackend, Seq};
+use annals_core::reference::Staleness;
+use annals_core::state::Rejection;
+use annals_core::store::{ObjectBackend, Seq};
+use common::GitRepo;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -59,7 +59,7 @@ impl World {
 
     fn project_config(&self, project: &str) {
         self.git
-            .write(".mcp-docs.toml", &format!("project = \"{project}\"\n"));
+            .write(".annals.toml", &format!("project = \"{project}\"\n"));
     }
 
     fn user_config(&self, text: &str) {
@@ -91,7 +91,7 @@ impl World {
     }
 
     fn store(&self) -> PathBuf {
-        self.git.full(".mcp-docs")
+        self.git.full(".annals")
     }
 }
 
@@ -140,7 +140,7 @@ async fn project_of(engine: &Engine, roots: &[PathBuf], value: Value) -> String 
     brief.meta.project.to_string()
 }
 
-fn codes(warnings: &[mcp_docs_core::ops::Warning]) -> Vec<WarningCode> {
+fn codes(warnings: &[annals_core::ops::Warning]) -> Vec<WarningCode> {
     warnings.iter().map(|warning| warning.code).collect()
 }
 
@@ -251,7 +251,7 @@ async fn a_linked_worktree_shares_the_main_worktrees_store() {
     let seen = read(&engine, "doc/shared").await;
     assert_eq!(seen.meta.project, written.meta.project);
     assert_eq!(seen.meta.store, written.meta.store);
-    assert!(!linked.join(".mcp-docs").exists());
+    assert!(!linked.join(".annals").exists());
     assert_eq!(seen.envelope.branch.as_deref(), Some("side"));
 }
 
@@ -269,7 +269,7 @@ async fn a_shared_store_fails_loudly_when_nothing_names_the_project() {
         matches!(error, OpsError::UnresolvedProject { .. }),
         "{error}"
     );
-    assert!(error.to_string().contains("mcp-docs setup"), "{error}");
+    assert!(error.to_string().contains("annals setup"), "{error}");
     assert!(!world.store().exists());
 
     world.project_config("demo");
@@ -311,7 +311,7 @@ async fn the_user_config_maps_projects_to_stores() {
 
     // The In-repo Store spelled out keeps its rules, naming by directory included.
     let spelled = World::new();
-    spelled.user_config("default_store = \"here\"\n[stores.here]\nurl = \"file://.mcp-docs\"\n");
+    spelled.user_config("default_store = \"here\"\n[stores.here]\nurl = \"file://.annals\"\n");
     doc(&spelled.engine(), "A", "x").await;
     assert!(spelled.store().join(".gitignore").is_file());
 
@@ -320,7 +320,7 @@ async fn the_user_config_maps_projects_to_stores() {
     assert!(matches!(error, OpsError::Config(_)), "{error}");
 
     world.user_config("");
-    world.git.write(".mcp-docs.toml", "project = \"Bad Id\"\n");
+    world.git.write(".annals.toml", "project = \"Bad Id\"\n");
     let error = engine.brief(&[], request(json!({}))).await.unwrap_err();
     assert!(matches!(error, OpsError::Config(_)), "{error}");
 }
@@ -346,7 +346,7 @@ async fn an_unusable_store_is_an_error_not_an_empty_result() {
         .search(&[], request(json!({})))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("mcp-docs store add"), "{error}");
+    assert!(error.to_string().contains("annals store add"), "{error}");
 }
 
 #[tokio::test]
@@ -790,7 +790,7 @@ async fn every_failure_says_what_to_do_next() {
     }
 
     let record = adr(&engine, "Decide", "x").await;
-    let status = |status: &str, base: &mcp_docs_core::store::RevId| {
+    let status = |status: &str, base: &annals_core::store::RevId| {
         request(json!({"document": "adr/decide", "base_revision": base, "status": status}))
     };
     let skipped = engine
@@ -1091,7 +1091,7 @@ async fn a_halted_log_is_read_with_a_warning_and_not_written() {
     assert_eq!(found(&seen), ["doc/a"]);
     assert_eq!(seen.meta.as_of, Some(Seq(1)));
     assert_eq!(codes(&seen.meta.warnings), [WarningCode::Halted]);
-    assert!(seen.markdown().contains("upgrade mcp-docs"));
+    assert!(seen.markdown().contains("upgrade annals"));
     let shown = read(&engine, "doc/a").await;
     assert_eq!(codes(&shown.meta.warnings), [WarningCode::Halted]);
     let brief = engine.brief(&[], request(json!({}))).await.unwrap();
@@ -1114,7 +1114,7 @@ async fn a_halted_log_is_read_with_a_warning_and_not_written() {
             .unwrap_err(),
     ] {
         assert!(matches!(error, OpsError::Halted(_)), "{error}");
-        assert!(error.to_string().contains("Upgrade mcp-docs"), "{error}");
+        assert!(error.to_string().contains("Upgrade annals"), "{error}");
     }
 }
 
@@ -1289,7 +1289,7 @@ async fn a_sweep_covers_every_project_keeps_what_the_log_names_and_can_just_look
     named.iter().for_each(|path| age(path, DAYS));
     let unused = orphan(&world, DAYS);
     let young = orphan(&world, Duration::ZERO);
-    let leftover = left_behind(&world, "mcp-docs.json#7", DAYS);
+    let leftover = left_behind(&world, "annals.json#7", DAYS);
     // A Project whose first write never committed has no log at all.
     let stranded = left_behind(
         &world,
@@ -1323,7 +1323,7 @@ async fn a_sweep_covers_every_project_keeps_what_the_log_names_and_can_just_look
         serde_json::to_value(&planned.projects).unwrap(),
         serde_json::to_value(&done.projects).unwrap()
     );
-    assert_eq!(planned.staging_files, ["mcp-docs.json#7"]);
+    assert_eq!(planned.staging_files, ["annals.json#7"]);
     assert_eq!(done.staging_files, planned.staging_files);
     let projects: Vec<(&str, usize, Vec<Seq>)> = done
         .projects
@@ -1558,7 +1558,7 @@ async fn erasing_a_journal_entry_rewrites_the_current_view() {
     let brief = engine.brief(&[], request(json!({}))).await.unwrap();
     assert!(brief.brief.contains("Plain news."), "{}", brief.brief);
     let resource = engine
-        .read_resource(&[], "mcp-docs://demo/journal/main")
+        .read_resource(&[], "annals://demo/journal/main")
         .await
         .unwrap();
     assert!(
@@ -1820,8 +1820,8 @@ async fn documents_are_resources() {
     assert_eq!(
         uris,
         [
-            "mcp-docs://example.invalid/me/demo/doc/a",
-            "mcp-docs://example.invalid/me/demo/journal/main"
+            "annals://example.invalid/me/demo/doc/a",
+            "annals://example.invalid/me/demo/journal/main"
         ]
     );
     let text = engine.read_resource(&[], uris[0]).await.unwrap();
@@ -1835,11 +1835,8 @@ async fn documents_are_resources() {
         "{journal}"
     );
     for (uri, says) in [
-        ("mcp-docs://another/doc/a", "was not found"),
-        (
-            "mcp-docs://example.invalid/me/demo/doc/zzz",
-            "was not found",
-        ),
+        ("annals://another/doc/a", "was not found"),
+        ("annals://example.invalid/me/demo/doc/zzz", "was not found"),
         ("https://example.invalid", "is not a Document resource"),
     ] {
         let error = engine.read_resource(&[], uri).await.unwrap_err();
@@ -1851,7 +1848,7 @@ async fn documents_are_resources() {
     let roots = [world.git.path.clone(), second.git.path.clone()];
     assert_eq!(engine.resources(&roots).await.unwrap().resources.len(), 3);
     engine
-        .read_resource(&roots, "mcp-docs://second/doc/b")
+        .read_resource(&roots, "annals://second/doc/b")
         .await
         .unwrap();
 }

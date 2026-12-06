@@ -12,6 +12,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "annals"
+version = "0.1.0"
+dependencies = [
+ "annals-core",
+ "annals-git",
+ "anyhow",
+ "clap",
+ "jiff",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "annals-core"
+version = "0.1.0"
+dependencies = [
+ "annals-git",
+ "async-trait",
+ "bytes",
+ "futures",
+ "jiff",
+ "keyring",
+ "libc",
+ "object_store",
+ "pulldown-cmark",
+ "reqwest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "ulid",
+ "uuid",
+ "yaml_serde",
+ "zstd",
+]
+
+[[package]]
+name = "annals-git"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1073,63 +1130,6 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
-
-[[package]]
-name = "mcp-docs"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "mcp-docs-core",
- "mcp-docs-git",
- "rmcp",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "mcp-docs-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "jiff",
- "keyring",
- "libc",
- "mcp-docs-git",
- "object_store",
- "pulldown-cmark",
- "reqwest",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "toml",
- "ulid",
- "uuid",
- "yaml_serde",
- "zstd",
-]
-
-[[package]]
-name = "mcp-docs-git"
-version = "0.1.0"
-dependencies = [
- "tempfile",
- "thiserror",
- "yaml_serde",
-]
 
 [[package]]
 name = "md-5"

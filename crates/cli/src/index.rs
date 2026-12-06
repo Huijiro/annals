@@ -1,4 +1,4 @@
-//! `mcp-docs index`: what this machine's Index of the Project holds, and building it again.
+//! `annals index`: what this machine's Index of the Project holds, and building it again.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -7,14 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use annals_core::index::sqlite::SqliteIndex;
+use annals_core::index::{Index, IndexError};
+use annals_core::ops::{Engine, IndexFactory, IndexRequest, IndexState, Markdown, Meta, OpsError};
+use annals_core::store::Seq;
 use anyhow::{Context as _, anyhow};
 use jiff::Timestamp;
-use mcp_docs_core::index::sqlite::SqliteIndex;
-use mcp_docs_core::index::{Index, IndexError};
-use mcp_docs_core::ops::{
-    Engine, IndexFactory, IndexRequest, IndexState, Markdown, Meta, OpsError,
-};
-use mcp_docs_core::store::Seq;
 use serde::Serialize;
 
 use crate::context::Global;
@@ -117,7 +115,7 @@ fn described(
     let path = used
         .get()
         .cloned()
-        .ok_or_else(|| anyhow!("the Index was never opened. This is a bug in mcp-docs"))?;
+        .ok_or_else(|| anyhow!("the Index was never opened. This is a bug in annals"))?;
     let size = std::iter::once("")
         .chain(COMPANIONS)
         .map(|suffix| file_size(&beside(&path, suffix)))

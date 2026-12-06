@@ -52,7 +52,7 @@ pub trait Store: Debug + Send + Sync {
         revisions: &[(DocId, RevId, Bytes)],
     ) -> Result<AppendOutcome>;
 
-    /// An entry written by a newer mcp-docs is [`StoreError::UnknownEntry`], never skipped.
+    /// An entry written by a newer annals is [`StoreError::UnknownEntry`], never skipped.
     async fn entry(&self, project: &ProjectId, seq: Seq) -> Result<Option<Entry>>;
 
     /// Up to `limit` entries following `after`, or from the start of the log.

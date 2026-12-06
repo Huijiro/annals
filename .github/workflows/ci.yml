@@ -47,9 +47,9 @@ jobs:
         run: |
           pip install ziglang
           cargo install --locked cargo-zigbuild
-          cargo zigbuild --release --target ${{ matrix.target }} -p mcp-docs
+          cargo zigbuild --release --target ${{ matrix.target }} -p annals
       - if: matrix.tool == 'cargo'
-        run: cargo build --release --target ${{ matrix.target }} -p mcp-docs
+        run: cargo build --release --target ${{ matrix.target }} -p annals
       - if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-apple-darwin'
         shell: bash
-        run: target/${{ matrix.target }}/release/mcp-docs --version
+        run: target/${{ matrix.target }}/release/annals --version

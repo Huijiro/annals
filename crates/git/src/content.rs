@@ -230,7 +230,7 @@ impl Repo {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let name = format!(
-            "mcp-docs-{purpose}.{}.{nanos}.{}",
+            "annals-{purpose}.{}.{nanos}.{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );

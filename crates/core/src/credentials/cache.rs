@@ -75,7 +75,7 @@ fn decode(fingerprint: &str, bytes: &[u8], now: Timestamp) -> Option<Held> {
 }
 
 fn service(store: StoreId) -> String {
-    format!("mcp-docs-cache:{store}")
+    format!("annals-cache:{store}")
 }
 
 fn file(directory: &Path, store: StoreId) -> PathBuf {
@@ -256,7 +256,7 @@ mod tests {
     #[tokio::test]
     async fn entries_are_private_and_bound_to_their_settings() {
         let runtime = tempfile::tempdir().unwrap();
-        let location = CacheLocation::Directory(runtime.path().join("mcp-docs"));
+        let location = CacheLocation::Directory(runtime.path().join("annals"));
         let store = StoreId(uuid::Uuid::new_v4());
         let now = at("2030-01-01T00:00:00Z");
         let first = held("THISISAVERYOBVIOUSTESTKEYONE", "2030-01-01T00:00:00Z", None);
@@ -273,7 +273,7 @@ mod tests {
         let other = StoreId(uuid::Uuid::new_v4());
         assert_eq!(load(&location, other, "f", now).await, Ok(None));
 
-        let path = file(&runtime.path().join("mcp-docs"), store);
+        let path = file(&runtime.path().join("annals"), store);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

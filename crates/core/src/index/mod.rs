@@ -83,7 +83,7 @@ pub struct CatchUp {
 pub enum IndexError {
     #[error("the Index could not be opened at {path}: {reason}")]
     Open { path: String, reason: String },
-    #[error("the Index is corrupt ({0}); run `mcp-docs index rebuild`")]
+    #[error("the Index is corrupt ({0}); run `annals index rebuild`")]
     Corrupt(String),
     #[error("Index database error: {0}")]
     Database(String),

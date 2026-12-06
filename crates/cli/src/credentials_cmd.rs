@@ -1,10 +1,10 @@
-//! `mcp-docs credentials <helper>`: hidden commands printing AWS `credential_process` JSON, so
+//! `annals credentials <helper>`: hidden commands printing AWS `credential_process` JSON, so
 //! that other AWS tools can use the Credential Helpers too.
 
-use clap::{Args, Subcommand};
-use mcp_docs_core::credentials::{
+use annals_core::credentials::{
     CredentialsConfig, FieldLabels, Helper, Host, Scope, SecretSource, fetch,
 };
+use clap::{Args, Subcommand};
 
 #[derive(Subcommand)]
 pub enum CredentialsCommand {
@@ -78,7 +78,7 @@ pub struct TokenArgs {
     /// The environment variable holding the token
     #[arg(long, group = "token_source")]
     pub token_env: Option<String>,
-    /// The `mcp-docs` keychain entry holding the token
+    /// The `annals` keychain entry holding the token
     #[arg(long, group = "token_source")]
     pub token_keychain: Option<String>,
     /// A command printing the token; repeat for each argument

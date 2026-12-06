@@ -1,5 +1,5 @@
 //! What git hooks need (spec §11): the files a push sends, the commit just made, and
-//! putting `mcp-docs hook <name>` wherever the repository's hook manager looks for it.
+//! putting `annals hook <name>` wherever the repository's hook manager looks for it.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -13,7 +13,7 @@ mod manager;
 
 pub use manager::{HookInstall, HookManager, HookState};
 
-/// The git hooks mcp-docs can be run from.
+/// The git hooks annals can be run from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hook {
     PrePush,

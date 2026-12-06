@@ -1,16 +1,16 @@
 ---
-name: mcp-docs
-description: Project memory kept outside git in mcp-docs (docs, ADRs, journals). Use at the start of every session, before editing a file, after each meaningful step of work, when making a decision that is hard to reverse, and when a Document is reported stale.
+name: annals
+description: Project memory kept outside git in annals (docs, ADRs, journals). Use at the start of every session, before editing a file, after each meaningful step of work, when making a decision that is hard to reverse, and when a Document is reported stale.
 ---
 
-# mcp-docs: this project's memory
+# annals: this project's memory
 
-mcp-docs holds what is worth remembering about this repository but does not belong in its
+annals holds what is worth remembering about this repository but does not belong in its
 git history. Nothing here needs a commit. Do not create `docs/*.md`, journal or plan files
-in the repository for memory: write them to mcp-docs.
+in the repository for memory: write them to annals.
 
-Use the MCP tools (`brief`, `search`, `read`, ...). Without them, the `mcp-docs` command does
-the same: `mcp-docs brief`, `search`, `read <kind/slug>`, `journal "<text>"`, `new doc|adr`,
+Use the MCP tools (`brief`, `search`, `read`, ...). Without them, the `annals` command does
+the same: `annals brief`, `search`, `read <kind/slug>`, `journal "<text>"`, `new doc|adr`,
 `edit`, `adr status`, `repin`. If neither works, say so instead of writing memory to files.
 
 ## The three Kinds
@@ -83,7 +83,7 @@ Link the files a Document is about, from the repository root:
 [session handling](repo:src/auth/session.ts) and [the migrations](repo:db/migrations/)
 ```
 
-mcp-docs pins what each file held when you wrote the Document, and later says if it moved on:
+annals pins what each file held when you wrote the Document, and later says if it moved on:
 
 | State | Meaning |
 |---|---|

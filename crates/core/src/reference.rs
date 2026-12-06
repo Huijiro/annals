@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use mcp_docs_git::{GitError, Repo};
+use annals_git::{GitError, Repo};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

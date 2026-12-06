@@ -9,18 +9,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use common::detached;
-use mcp_docs_core::change::Change;
-use mcp_docs_core::document::{DocRef, Kind, Slug};
-use mcp_docs_core::project::{
+use annals_core::change::Change;
+use annals_core::document::{DocRef, Kind, Slug};
+use annals_core::project::{
     Committed, HaltCause, MoveError, NewDocument, NewEntry, Project, ProjectError, Revise,
 };
-use mcp_docs_core::store::{
+use annals_core::store::{
     AppendOutcome, Capabilities, CurrentViewChange, DocId, Entry, ObjectBackend, ProjectId,
     RemovedContent, Result, RevId, Seq, Store, StoreError, StoreId, SweepReport,
 };
+use async_trait::async_trait;
+use bytes::Bytes;
+use common::detached;
 use tempfile::TempDir;
 
 const SECRET: &str = "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE";

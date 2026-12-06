@@ -1,6 +1,6 @@
 [package]
-name = "mcp-docs-core"
-description = "Store, Change Log, Index and operations for mcp-docs"
+name = "annals-core"
+description = "Store, Change Log, Index and operations for annals"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-mcp-docs-git.workspace = true
+annals-git.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true

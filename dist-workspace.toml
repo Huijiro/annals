@@ -17,8 +17,8 @@ install-path = "CARGO_HOME"
 install-updater = false
 # The workflow runs on version tags only, never on pull requests.
 pr-run-mode = "skip"
-# Installs NASM on Windows, which aws-lc-rs needs; see .github/workflows/build-setup.yml.
-github-build-setup = "build-setup.yml"
+# Installs NASM on Windows, which aws-lc-rs needs; see .github/build-setup.yml.
+github-build-setup = "../build-setup.yml"
 
 [dist.github-custom-runners]
 # dist builds a musl target with plain `cargo build` when the runner has the target's CPU, and

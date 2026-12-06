@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Huijiro/mcp-docs"
+keywords = ["mcp", "agents", "adr", "documentation", "s3"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 annals-git = { path = "crates/git", version = "0.1.0" }

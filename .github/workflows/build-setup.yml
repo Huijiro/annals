@@ -1,0 +1,4 @@
+# Steps that dist adds to every build job. aws-lc-rs needs NASM on Windows (spec §14).
+- name: Install NASM
+  if: runner.os == 'Windows'
+  uses: ilammy/setup-nasm@v1

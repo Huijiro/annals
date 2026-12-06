@@ -9,6 +9,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[package.metadata.dist]
+dist = false
+
 [dependencies]
 thiserror.workspace = true
 # Checks that an edited lefthook or pre-commit config still means what was intended.

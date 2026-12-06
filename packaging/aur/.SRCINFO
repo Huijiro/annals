@@ -1,0 +1,17 @@
+pkgbase = annals-bin
+	pkgdesc = Repo-linked working memory for coding agents, stored outside git (prebuilt binary)
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/Huijiro/mcp-docs
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	license = Apache-2.0
+	provides = annals
+	conflicts = annals
+	source_x86_64 = annals-0.1.0-x86_64.tar.xz::https://github.com/Huijiro/mcp-docs/releases/download/v0.1.0/annals-x86_64-unknown-linux-musl.tar.xz
+	sha256sums_x86_64 = SKIP
+	source_aarch64 = annals-0.1.0-aarch64.tar.xz::https://github.com/Huijiro/mcp-docs/releases/download/v0.1.0/annals-aarch64-unknown-linux-musl.tar.xz
+	sha256sums_aarch64 = SKIP
+
+pkgname = annals-bin

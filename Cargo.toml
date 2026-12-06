@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Huijiro/mcp-docs"
+homepage = "https://github.com/Huijiro/mcp-docs#readme"
 keywords = ["mcp", "agents", "adr", "documentation", "s3"]
 categories = ["command-line-utilities", "development-tools"]
 
@@ -49,3 +50,7 @@ zstd = "0.14.5"
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile that dist builds releases with.
+[profile.dist]
+inherits = "release"

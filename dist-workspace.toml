@@ -1,0 +1,32 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell", "powershell", "npm", "homebrew"]
+# Spec §14: static musl binaries on Linux, so they run on any distribution.
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Whether to install an updater program
+install-updater = false
+# The workflow runs on version tags only, never on pull requests.
+pr-run-mode = "skip"
+# These need the repository secrets HOMEBREW_TAP_TOKEN and NPM_TOKEN (PLAN.md, step 12).
+publish-jobs = ["homebrew", "npm"]
+# Installs NASM on Windows, which aws-lc-rs needs; see .github/workflows/build-setup.yml.
+github-build-setup = "build-setup.yml"
+# Must exist before the first release: github.com/Huijiro/homebrew-tap.
+tap = "Huijiro/homebrew-tap"
+
+[dist.github-custom-runners]
+# dist builds a musl target with plain `cargo build` when the runner has the target's CPU, and
+# that needs a musl C compiler for aws-lc-rs and SQLite. Swapping the two Linux runners makes
+# both builds cross builds, which dist runs with cargo-zigbuild, as ci.yml does.
+x86_64-unknown-linux-musl = "ubuntu-22.04-arm"
+aarch64-unknown-linux-musl = "ubuntu-22.04"

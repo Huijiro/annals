@@ -6,8 +6,8 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 
 ## Milestones (spec §16)
 
-- [ ] 1. Skeleton and CI: workspace, all five targets build, `mcp-docs --version`
-- [ ] 2. `mcp-docs-git`
+- [x] 1. Skeleton and CI: workspace, all five targets build, `mcp-docs --version`
+- [x] 2. `mcp-docs-git`
 - [ ] 3. Store trait and folder backend
 - [ ] 4. Change Log and Document model
 - [ ] 5. Index
@@ -22,7 +22,9 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 ## Decisions log
 
 - 2026-12-06: system Rust 1.100 (no rustup locally), so cross-target builds are verified in CI only. Linux musl targets use cargo-zigbuild.
+- 2026-12-06: CI builds all five targets with `aws-lc-rs` (NASM on Windows) and bundled SQLite, so we keep `aws-lc-rs`; no `ring` fallback needed.
+- 2026-12-06: `mcp-docs-git`'s `hash_tree` writes blob objects for untracked files into the repo's object database (via a temporary index). It's harmless, and `git gc` prunes them.
 
 ## Open questions
 
-- `aws-lc-rs` or `ring` for TLS: CI step 1 decides.
+- None right now.

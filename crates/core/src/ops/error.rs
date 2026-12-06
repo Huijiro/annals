@@ -44,8 +44,9 @@ pub enum OpsError {
         source: Box<StoreError>,
     },
     #[error(
-        "there is no Store at {url} yet, and a read-only server cannot create one. Run without \
-         --read-only, or point the User Config at an existing Store"
+        "there is no Store at {url} yet, and nothing here creates one: a read-only server never \
+         writes, and a sweep has nothing to do. Point the User Config at an existing Store, or \
+         write something to it first, without --read-only"
     )]
     StoreMissing { url: String },
     #[error("this server is read-only. Restart `mcp-docs serve` without --read-only to write")]
@@ -127,7 +128,8 @@ impl From<ProjectError> for OpsError {
             | ProjectError::MissingRevision { .. }
             | ProjectError::MissingEntry(_)
             | ProjectError::Contended(_)
-            | ProjectError::NoIdentity(_) => "",
+            | ProjectError::NoIdentity(_)
+            | ProjectError::ErasureIncomplete { .. } => "",
             ProjectError::Store(
                 StoreError::NewerLayout { .. }
                 | StoreError::Unavailable { .. }

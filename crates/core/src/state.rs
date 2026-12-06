@@ -43,6 +43,33 @@ pub enum Rejection {
     Removed { doc: DocId },
     #[error("Document {doc} is not removed, so there is nothing to restore")]
     NotRemoved { doc: DocId },
+    #[error(
+        "Document {doc} cannot come back as {kind}/{slug}: Document {by} has taken that Slug \
+         since. Restore it under a new one, by giving `slug` (`mcp-docs restore {doc} --slug \
+         <new>`)"
+    )]
+    RestoreSlugTaken {
+        doc: DocId,
+        kind: Kind,
+        slug: Slug,
+        by: DocId,
+    },
+    #[error(
+        "Revision {rev} of Document {doc} was erased in Change Log entry {seq}, so its content \
+         is gone. `history` lists the Revisions that remain"
+    )]
+    Erased { doc: DocId, rev: RevId, seq: Seq },
+    #[error(
+        "Revision {rev} is what Document {doc} says now, so it cannot be erased yet. {}Revise \
+         the Document without the content to be destroyed, then erase this Revision, and any \
+         earlier one that holds it",
+        if *removed { "Restore the Document first. " } else { "" }
+    )]
+    EraseCurrent {
+        doc: DocId,
+        rev: RevId,
+        removed: bool,
+    },
     #[error("{what} already exists. Generate a new id and retry")]
     AlreadyExists { what: String },
     #[error("{0}")]
@@ -91,6 +118,19 @@ pub enum CheckpointError {
 pub struct RevisionRecord {
     pub rev: RevId,
     pub seq: Seq,
+    /// The entry that erased its content, if one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erased: Option<Seq>,
+}
+
+impl RevisionRecord {
+    fn new(rev: RevId, seq: Seq) -> Self {
+        Self {
+            rev,
+            seq,
+            erased: None,
+        }
+    }
 }
 
 /// Everything known about a Document without reading a body.
@@ -114,7 +154,7 @@ pub struct Document {
     pub revisions: Vec<RevisionRecord>,
     /// Every Change Log entry about this Document, oldest first.
     pub entries: Vec<Seq>,
-    /// The Pins of the current Revision.
+    /// The Pins of the current Revision; none once it is erased.
     pub pins: Vec<Pin>,
 }
 
@@ -138,13 +178,25 @@ impl Document {
             .find(|record| record.rev == rev)
     }
 
-    fn slugs(&self) -> impl Iterator<Item = &Slug> {
+    /// The entry that erased the Revision, if it has been erased.
+    pub fn erased(&self, rev: RevId) -> Option<Seq> {
+        self.revision(rev)?.erased
+    }
+
+    /// Whether a new Revision can still replace what the Document says: Journals only grow,
+    /// and an ADR is frozen once it is no longer proposed.
+    fn can_be_rewritten(&self) -> bool {
+        self.kind != Kind::Journal && require_proposed(self).is_ok()
+    }
+
+    /// Its current Slug and its former ones.
+    pub fn slugs(&self) -> impl Iterator<Item = &Slug> {
         std::iter::once(&self.slug).chain(&self.aliases)
     }
 
     fn commit(&mut self, rev: RevId, seq: Seq, pins: &[Pin]) {
         self.current = rev;
-        self.revisions.push(RevisionRecord { rev, seq });
+        self.revisions.push(RevisionRecord::new(rev, seq));
         self.pins = pins.to_vec();
     }
 
@@ -307,6 +359,8 @@ impl ProjectState {
                     });
                 }
                 require_base(document, *base)?;
+                // A Re-pin copies the body, which would bring erased content back.
+                require_content(document, *base)?;
                 unused_revision(document, *rev)
             }
             Change::SetAdrStatus { doc, base, status } => {
@@ -370,7 +424,36 @@ impl ProjectState {
                 if document.removed.is_none() {
                     return Err(Rejection::NotRemoved { doc: *doc });
                 }
-                self.free_slug(document.kind, slug.as_ref().unwrap_or(&document.slug), *doc)
+                let slug = slug.as_ref().unwrap_or(&document.slug);
+                match self.slugs.get(&(document.kind, slug.clone())) {
+                    Some(&by) if by != *doc => Err(Rejection::RestoreSlugTaken {
+                        doc: *doc,
+                        kind: document.kind,
+                        slug: slug.clone(),
+                        by,
+                    }),
+                    _ => Ok(()),
+                }
+            }
+            // Removed Documents too: destroying content must not first bring it back to view.
+            Change::Erased { doc, rev, reason } => {
+                let document = self.existing(*doc)?;
+                if document.revision(*rev).is_none() {
+                    return Err(Rejection::NotFound {
+                        what: format!("Revision {rev} of Document {doc}"),
+                    });
+                }
+                require_content(document, *rev)?;
+                if document.current == *rev && document.can_be_rewritten() {
+                    return Err(Rejection::EraseCurrent {
+                        doc: *doc,
+                        rev: *rev,
+                        removed: document.removed.is_some(),
+                    });
+                }
+                reason
+                    .as_deref()
+                    .map_or(Ok(()), |reason| check_text("reason", reason))
             }
         }
     }
@@ -418,7 +501,7 @@ impl ProjectState {
                     supersedes: *supersedes,
                     removed: None,
                     current: *rev,
-                    revisions: vec![RevisionRecord { rev: *rev, seq }],
+                    revisions: vec![RevisionRecord::new(*rev, seq)],
                     entries: Vec::new(),
                     pins: pins.clone(),
                 });
@@ -439,7 +522,7 @@ impl ProjectState {
                 supersedes: None,
                 removed: None,
                 current: *rev,
-                revisions: vec![RevisionRecord { rev: *rev, seq }],
+                revisions: vec![RevisionRecord::new(*rev, seq)],
                 entries: Vec::new(),
                 pins: pins.clone(),
             }),
@@ -493,6 +576,17 @@ impl ProjectState {
                     document.aliases.retain(|alias| !taken.contains(alias));
                 });
             }
+            Change::Erased { doc, rev, .. } => self.edit(*doc, |document| {
+                for record in &mut document.revisions {
+                    if record.rev == *rev {
+                        record.erased = Some(seq);
+                    }
+                }
+                // Nothing is left that references the repository.
+                if document.current == *rev {
+                    document.pins.clear();
+                }
+            }),
         }
         if let Some(document) = self.documents.get_mut(&entry.change.doc()) {
             document.entries.push(seq);
@@ -622,6 +716,17 @@ fn require_proposed(document: &Document) -> Result<(), Rejection> {
             doc: document.id,
             status,
         }),
+    }
+}
+
+fn require_content(document: &Document, rev: RevId) -> Result<(), Rejection> {
+    match document.erased(rev) {
+        Some(seq) => Err(Rejection::Erased {
+            doc: document.id,
+            rev,
+            seq,
+        }),
+        None => Ok(()),
     }
 }
 

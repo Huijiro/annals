@@ -1,6 +1,6 @@
 //! The Store Backend built on `object_store`, and the shared on-disk layout (spec §5).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,9 +19,9 @@ use uuid::Uuid;
 
 use super::Store;
 use super::types::{
-    AppendAtomicity, AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId,
-    ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError,
-    StoreId, SweepReport,
+    AppendAtomicity, AppendOutcome, CHECKPOINTS_KEPT, Capabilities, CurrentViewChange,
+    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result,
+    RevId, Seq, StoreError, StoreId, SweepReport,
 };
 
 /// The file at a Store's root that holds its Store ID and layout version.
@@ -388,11 +388,35 @@ impl Store for ObjectBackend {
         Ok(())
     }
 
+    async fn erase_revision(&self, project: &ProjectId, doc: DocId, rev: RevId) -> Result<()> {
+        self.writable()?;
+        let key = revision_key(project, doc, rev)?;
+        self.objects.delete(&key).await?;
+        if let Some(root) = &self.objects.folder {
+            let file = root.join(key.as_ref());
+            blocking(move || remove_staged_copies(&file)).await?;
+        }
+        Ok(())
+    }
+
+    async fn projects(&self) -> Result<Vec<ProjectId>> {
+        let prefix = Key::from("projects");
+        let mut listed = self.objects.store.list(Some(&prefix));
+        let mut found = BTreeSet::new();
+        while let Some(meta) = listed.try_next().await? {
+            if let Some(id) = relative(&prefix, &meta.location).and_then(owning_project) {
+                found.insert(id);
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
     async fn sweep(
         &self,
         project: &ProjectId,
-        referenced: &HashSet<(DocId, RevId)>,
+        keep: &HashSet<(DocId, RevId)>,
         grace: Duration,
+        dry_run: bool,
     ) -> Result<SweepReport> {
         self.writable()?;
         let mut report = SweepReport::default();
@@ -404,20 +428,48 @@ impl Store for ObjectBackend {
             let Some(id) = parse_revision_key(&prefix, &meta.location) else {
                 continue;
             };
-            if referenced.contains(&id) || !older_than(SystemTime::from(meta.last_modified), grace)
-            {
+            // The age is the Store's own record: the time in a Revision id is when its writer
+            // made it up, not when the object arrived.
+            if keep.contains(&id) || !older_than(SystemTime::from(meta.last_modified), grace) {
                 continue;
             }
-            self.objects.delete(&meta.location).await?;
+            if !dry_run {
+                self.objects.delete(&meta.location).await?;
+            }
             report.revisions.push(id);
+        }
+        report.revisions.sort_unstable();
+        let checkpoints = self.checkpoints(project).await?;
+        let surplus = checkpoints.len().saturating_sub(CHECKPOINTS_KEPT);
+        for &seq in &checkpoints[..surplus] {
+            if !dry_run {
+                self.objects.delete(&checkpoint_key(project, seq)?).await?;
+            }
+            report.checkpoints.push(seq);
         }
         if let Some(root) = self.objects.folder.clone() {
             let project = project.clone();
             report.staging_files =
-                blocking(move || remove_staging_files(&root, &project, grace)).await?;
+                blocking(move || remove_staging_files(&root, &project, grace, dry_run)).await?;
         }
         Ok(report)
     }
+}
+
+/// The Project that a key under `projects/` belongs to, if it is a log entry or a Revision.
+/// Either one shows a Project: a first write that never committed leaves only a Revision.
+fn owning_project(key: &str) -> Option<ProjectId> {
+    let (rest, file) = key.rsplit_once('/')?;
+    let id = if let Some(stem) = file.strip_suffix(".json") {
+        Seq::from_key(stem)?;
+        rest.strip_suffix("/log")?
+    } else {
+        parse_ulid(file.strip_suffix(".md")?)?;
+        let (rest, doc) = rest.rsplit_once('/')?;
+        parse_ulid(doc)?;
+        rest.strip_suffix("/revisions")?
+    };
+    ProjectId::new(id).ok()
 }
 
 fn project_key(project: &ProjectId, rest: &str) -> Result<Key> {
@@ -567,13 +619,38 @@ fn staging_stem(name: &str) -> Option<&str> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(stem)
 }
 
+/// Removes the staging files a writer of `file` may have left behind, whatever their age.
+fn remove_staged_copies(file: &std::path::Path) -> io::Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Ok(());
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let found = entry.file_name();
+        if found.to_str().and_then(staging_stem) != name.to_str() {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// `list` hides staging files, so a crash's leftovers are only found by walking the filesystem.
 fn remove_staging_files(
     root: &std::path::Path,
     project: &ProjectId,
     grace: Duration,
-) -> io::Result<usize> {
-    let mut removed = 0;
+    dry_run: bool,
+) -> io::Result<Vec<String>> {
+    let mut removed = Vec::new();
     // The root may hold files that are not ours, so only the marker's leftovers go from there.
     let mut pending = vec![
         (root.to_path_buf(), false),
@@ -609,10 +686,17 @@ fn remove_staging_files(
                     if !older_than(modified, grace) {
                         return Ok(false);
                     }
-                    std::fs::remove_file(entry.path()).map(|()| true)
+                    if !dry_run {
+                        std::fs::remove_file(entry.path())?;
+                    }
+                    Ok(true)
                 });
             match outcome {
-                Ok(true) => removed += 1,
+                Ok(true) => {
+                    let path = entry.path();
+                    let inside = path.strip_prefix(root).unwrap_or(&path);
+                    removed.push(inside.display().to_string());
+                }
                 Ok(false) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),

@@ -1,7 +1,7 @@
 //! The [`Engine`]: the Stores, Projects and Indexes a process has open, and keeping them
 //! caught up.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -11,9 +11,9 @@ use mcp_docs_git::Repo;
 use tokio::sync::Mutex;
 
 use super::config::{StoreConfig, UserConfig};
-use super::resolve::{Location, Resolution, resolve};
-use super::types::{Meta, StoreInfo, Warning, WarningCode};
-use super::{OpsError, Result};
+use super::resolve::{Location, Resolution, named, resolve};
+use super::types::{Meta, StoreInfo, SweepRequest, Warning, WarningCode};
+use super::{OpsError, Result, sweep};
 use crate::credentials::Host;
 use crate::index::{Index, IndexError};
 use crate::project::{Halt, Project};
@@ -24,7 +24,6 @@ use crate::store::{
 
 /// Reads and searches within this long of the last catch-up use what it found.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(2);
-const SWEEP_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Makes the Index of one Project in one Store. Async because opening SQLite retries
 /// while another process holds the database.
@@ -49,6 +48,9 @@ pub struct Settings {
     pub read_only: bool,
     pub index: IndexFactory,
     pub sync_interval: Duration,
+    /// Where the time of each Store's last sweep is noted. Without it, Stores are only swept
+    /// on request.
+    pub sweep_stamps: Option<PathBuf>,
 }
 
 impl Settings {
@@ -60,6 +62,7 @@ impl Settings {
             read_only: false,
             index,
             sync_interval: SYNC_INTERVAL,
+            sweep_stamps: sweep::default_stamps(),
         }
     }
 }
@@ -285,20 +288,11 @@ impl Engine {
             store: location,
         } = resolution;
         let in_repo = matches!(location, Location::InRepo { .. });
-        let (url, folder, config) = match location {
-            Location::InRepo { root } => (format!("file://{}", root.display()), Some(root), None),
-            Location::Configured { config, base } => {
-                let url = config.url.clone();
-                let folder = folder_of(&url, base.as_deref()).map_err(|source| OpsError::Open {
-                    url: url.clone(),
-                    source: Box::new(source),
-                })?;
-                let url = folder
-                    .as_ref()
-                    .map_or(url, |folder| format!("file://{}", folder.display()));
-                (url, folder, Some(*config))
-            }
-        };
+        let Place {
+            url,
+            folder,
+            config,
+        } = place(location)?;
 
         let mut opened = self.opened.lock().await;
         let mut disappeared = false;
@@ -320,11 +314,23 @@ impl Engine {
             opened.stores.remove(&url);
             opened.projects.retain(|(of, _), _| *of != url);
         }
+        let mut first_use = false;
         let store = match opened.stores.get(&url) {
             Some(found) => found.clone(),
             None => {
-                let found = self.open_at(&url, folder, config, in_repo).await?;
+                let create = !self.settings.read_only;
+                let found = self.open_at(&url, folder, config, create).await?;
+                if let Some(folder) = &found.folder
+                    && in_repo
+                    && create
+                {
+                    ignore_itself(folder).map_err(|error| OpsError::Open {
+                        url: url.clone(),
+                        source: Box::new(StoreError::Backend(Box::new(error))),
+                    })?;
+                }
                 opened.stores.insert(url.clone(), found.clone());
+                first_use = true;
                 found
             }
         };
@@ -338,6 +344,14 @@ impl Engine {
             }
         };
         drop(opened);
+        if first_use
+            && !self.settings.read_only
+            && !handle.store.read_only()
+            && let Some(stamps) = &self.settings.sweep_stamps
+            && let Some(warning) = sweep::automatic(&handle.store, stamps).await
+        {
+            handle.notify(warning);
+        }
         if disappeared {
             handle.notify(Warning::new(
                 WarningCode::StoreDisappeared,
@@ -359,25 +373,50 @@ impl Engine {
         })
     }
 
+    /// The Store a sweep is about, opened without creating anything.
+    pub(super) async fn existing_store(
+        &self,
+        request: &SweepRequest,
+    ) -> Result<(String, Arc<dyn Store>)> {
+        let config_path = self.settings.config_path.clone();
+        let cwd = self.settings.cwd.clone();
+        let repo_path = request.repo_path.clone();
+        let name = request.store.clone();
+        let location = tokio::task::spawn_blocking(move || {
+            let config = UserConfig::load(config_path.as_deref())?;
+            match name {
+                Some(name) => named(&config, &cwd, repo_path.as_deref(), name),
+                None => Ok(resolve(&config, &cwd, &[], repo_path.as_deref())?.store),
+            }
+        })
+        .await??;
+        let Place {
+            url,
+            folder,
+            config,
+        } = place(location)?;
+        let found = self.open_at(&url, folder, config, false).await?;
+        Ok((url, found.store))
+    }
+
+    /// With `create` unset, a Store that is not there is an error and nothing is written.
     async fn open_at(
         &self,
         url: &str,
         folder: Option<PathBuf>,
         config: Option<StoreConfig>,
-        in_repo: bool,
+        create: bool,
     ) -> Result<OpenedStore> {
-        let read_only = self.settings.read_only;
         let failed = |source| OpsError::Open {
             url: url.to_owned(),
             source: Box::new(source),
         };
+        let missing = || OpsError::StoreMissing {
+            url: url.to_owned(),
+        };
         let store: Arc<dyn Store> = match &folder {
             // Opening a folder Store that is not there would create it.
-            Some(folder) if read_only && !folder.join(MARKER).is_file() => {
-                return Err(OpsError::StoreMissing {
-                    url: url.to_owned(),
-                });
-            }
+            Some(folder) if !create && !folder.join(MARKER).is_file() => return Err(missing()),
             Some(folder) => Arc::new(
                 ObjectBackend::open_folder(folder.clone())
                     .await
@@ -390,23 +429,15 @@ impl Engine {
                         &target.location,
                         &target.settings,
                         target.credentials,
-                        !read_only,
+                        create,
                     )
                     .await
                     .map_err(failed)?;
-                    Arc::new(found.ok_or_else(|| OpsError::StoreMissing {
-                        url: url.to_owned(),
-                    })?)
+                    Arc::new(found.ok_or_else(missing)?)
                 }
                 None => open_store(url, None).await.map_err(failed)?,
             },
         };
-        if let Some(folder) = folder.as_deref()
-            && in_repo
-            && !read_only
-        {
-            ignore_itself(folder).map_err(|error| failed(StoreError::Backend(Box::new(error))))?;
-        }
         Ok(OpenedStore {
             store,
             folder,
@@ -422,50 +453,48 @@ impl Engine {
             Project::open(store.clone(), id.clone()).await?
         };
         let index = (self.settings.index)(store.id(), id.clone()).await?;
-        let handle = Handle {
+        Ok(Handle {
             project,
             store,
             index,
             writes: Mutex::new(()),
             synced: Mutex::new(None),
             notices: std::sync::Mutex::default(),
-        };
-        if !read_only && !handle.store.read_only() {
-            sweep(&handle).await?;
-        }
-        Ok(handle)
+        })
     }
 }
 
-/// Cleans up what crashed writers left behind.
-async fn sweep(handle: &Handle) -> Result<()> {
-    // Past a halt there may be entries naming Revisions that would look unreferenced.
-    if handle.project.sync_readable().await?.is_some() {
-        return Ok(());
-    }
-    let state = handle.project.state().await;
-    let referenced: HashSet<_> = state
-        .documents()
-        .flat_map(|document| {
-            document
-                .revisions
-                .iter()
-                .map(|record| (document.id, record.rev))
-        })
-        .collect();
-    if let Err(error) = handle
-        .store
-        .sweep(handle.project.id(), &referenced, SWEEP_GRACE)
-        .await
-    {
-        handle.notify(Warning::new(
-            WarningCode::SweepFailed,
-            format!(
-                "leftovers in the Store were not cleaned up, which is harmless for now: {error}"
-            ),
-        ));
-    }
-    Ok(())
+/// Where a Store is: its URL, with a relative folder resolved, and the User Config entry it
+/// comes from, if any.
+struct Place {
+    url: String,
+    folder: Option<PathBuf>,
+    config: Option<StoreConfig>,
+}
+
+fn place(location: Location) -> Result<Place> {
+    Ok(match location {
+        Location::InRepo { root } => Place {
+            url: format!("file://{}", root.display()),
+            folder: Some(root),
+            config: None,
+        },
+        Location::Configured { config, base } => {
+            let url = config.url.clone();
+            let folder = folder_of(&url, base.as_deref()).map_err(|source| OpsError::Open {
+                url: url.clone(),
+                source: Box::new(source),
+            })?;
+            let url = folder
+                .as_ref()
+                .map_or(url, |folder| format!("file://{}", folder.display()));
+            Place {
+                url,
+                folder,
+                config: Some(*config),
+            }
+        }
+    })
 }
 
 /// Keeps an In-repo Store out of the repository without touching the repository's own

@@ -1,14 +1,15 @@
 //! The commands that change the Project: `new`, `edit`, `journal`, `adr status`, `repin`,
-//! `remove` and `restore`. Text comes from `$EDITOR`.
+//! `remove`, `restore` and `erase`. Text comes from `$EDITOR`.
 
-use std::io::{self, IsTerminal as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use mcp_docs_core::document::{AdrStatus, Kind};
 use mcp_docs_core::ops::{
-    AppendJournalRequest, CreateRequest, Engine, ReadRequest, ReadResponse, RemoveRequest,
-    RepinRequest, RestoreRequest, ReviseRequest, SetAdrStatusRequest, WarningCode, WriteResponse,
+    AppendJournalRequest, CreateRequest, Engine, EraseRequest, ReadRequest, ReadResponse,
+    RemoveRequest, RepinRequest, RestoreRequest, ReviseRequest, SetAdrStatusRequest, WarningCode,
+    WriteResponse,
 };
 
 use crate::context::Global;
@@ -35,6 +36,28 @@ pub enum Command {
     Remove(Remove),
     /// Bring back a removed Document
     Restore(Restore),
+    /// Destroy the content of one Revision or Journal Entry, which cannot be undone
+    ///
+    /// The Change Log keeps who wrote it and that it was erased. Titles, Slugs, tags and
+    /// reasons stay in the log, and copies outside mcp-docs, such as bucket versioning,
+    /// backups and exports, are not reached.
+    Erase(Erase),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Erase {
+    /// kind/slug, or an id
+    #[arg(value_name = "SLUG")]
+    document: String,
+    /// The Revision or Journal Entry, as `history` lists it
+    #[arg(long)]
+    revision: String,
+    /// One line, kept in the history; do not repeat what is being destroyed
+    #[arg(long)]
+    reason: Option<String>,
+    /// Do not ask first. Needed when not run in a terminal
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -156,8 +179,54 @@ pub async fn run(global: &Global, command: Command) -> anyhow::Result<()> {
             };
             engine.restore(&[], request).await?
         }
+        Command::Erase(args) => erase(&engine, args).await?,
     };
     report(global, &written)
+}
+
+async fn erase(engine: &Engine, args: Erase) -> anyhow::Result<WriteResponse> {
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    if !args.yes && !interactive {
+        bail!(Usage(
+            "erasing cannot be undone, and there is no terminal to confirm it in. Pass --yes"
+                .to_owned()
+        ));
+    }
+    let request = EraseRequest {
+        repo_path: None,
+        document: args.document,
+        revision: args.revision,
+        reason: args.reason,
+    };
+    if !args.yes {
+        let found = engine.read_to_erase(&[], &request).await?;
+        relay(&found);
+        confirm(&found)?;
+    }
+    Ok(engine.erase(&[], request).await?)
+}
+
+fn confirm(found: &ReadResponse) -> anyhow::Result<()> {
+    eprintln!(
+        "Revision {} of {} ({:?}), written by {} at {:.0}.",
+        found.revision, found.document, found.title, found.envelope.author.name, found.envelope.at
+    );
+    match &found.erased {
+        Some(erased) => eprintln!(
+            "It was erased in Change Log entry {}; this makes sure nothing of it is left.",
+            erased.seq
+        ),
+        None => eprintln!("Its content will be destroyed for good."),
+    }
+    eprint!("Erase it? [y/N]: ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        bail!("aborted: nothing was erased")
+    }
 }
 
 fn naming(document: String) -> ReadRequest {

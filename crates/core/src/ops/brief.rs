@@ -53,7 +53,11 @@ impl Engine {
             .and_then(|slug| state.by_slug(Kind::Journal, &slug));
         if let Some(journal) = journal {
             let mut lines = Vec::new();
-            for record in journal.revisions.iter().rev().take(RECENT_ENTRIES) {
+            let kept = journal.revisions.iter().rev();
+            for record in kept
+                .filter(|record| record.erased.is_none())
+                .take(RECENT_ENTRIES)
+            {
                 let entry = session
                     .handle
                     .project

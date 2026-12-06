@@ -7,6 +7,10 @@
 //! A Document's metadata comes from the `ProjectState` given to `catch_up`, so while a
 //! catch-up is between batches it may be newer than the cursor.
 //!
+//! An erased Journal Entry has no hit, and an erased current Revision (of a frozen ADR) a hit
+//! with no body, so the Document is still found by name. Applying an `erased` entry also
+//! scrubs the text from the database's files (ADR 0008).
+//!
 //! Search cursors are rejected, not kept stable: one is only valid while the Index is still
 //! "as of" the entry it was at when the cursor was made.
 
@@ -31,6 +35,7 @@ use rusqlite::{
 use ulid::Ulid;
 
 use super::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery};
+use crate::change::Change;
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::Pin;
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter, Revision};
@@ -191,6 +196,10 @@ impl SqliteIndex {
         };
         loop {
             progress.as_of = seq_of(cursor);
+            // Also finishes a scrub that another reader prevented last time.
+            self.with_connection(scrub)
+                .await?
+                .map_err(Failure::into_index_error)?;
             let pending = state.head().map_or(0, |head| head.0.saturating_sub(cursor));
             if pending == 0 {
                 return Ok(progress);
@@ -228,6 +237,7 @@ impl SqliteIndex {
         entries: &[Entry],
     ) -> Result<Batch, IndexError> {
         let mut touched: BTreeMap<DocId, (&Document, Seq, Vec<&Entry>)> = BTreeMap::new();
+        let mut erased: BTreeMap<DocId, Vec<(Seq, RevId)>> = BTreeMap::new();
         for entry in entries {
             let id = entry.change.doc();
             let document = state.document(id).ok_or_else(|| {
@@ -240,6 +250,9 @@ impl SqliteIndex {
                 .entry(id)
                 .or_insert_with(|| (document, entry.seq, Vec::new()));
             *last = entry.seq;
+            if let Change::Erased { rev, .. } = &entry.change {
+                erased.entry(id).or_default().push((entry.seq, *rev));
+            }
             if entry.change.revision().is_some() {
                 // Only a Journal keeps its earlier Revisions searchable.
                 if document.kind != Kind::Journal {
@@ -254,15 +267,15 @@ impl SqliteIndex {
             .flat_map(|(document, _, revisions)| {
                 revisions
                     .iter()
-                    .map(|entry| self.new_hit(store, document, entry))
+                    .map(|entry| self.new_hit(store, state, document, entry))
             })
             .collect();
-        let hits: Vec<(DocId, NewHit)> = futures::stream::iter(reads)
+        let hits: Vec<Option<(DocId, NewHit)>> = futures::stream::iter(reads)
             .buffered(CONCURRENT_READS)
             .try_collect()
             .await?;
         let mut hits_by_doc: BTreeMap<DocId, Vec<NewHit>> = BTreeMap::new();
-        for (doc, hit) in hits {
+        for (doc, hit) in hits.into_iter().flatten() {
             hits_by_doc.entry(doc).or_default().push(hit);
         }
 
@@ -283,6 +296,7 @@ impl SqliteIndex {
                 superseded: superseded(document.id),
                 older: document.supersedes.map(|older| (older, superseded(older))),
                 hits: hits_by_doc.remove(&document.id).unwrap_or_default(),
+                erased: erased.remove(&document.id).unwrap_or_default(),
             })
             .collect();
         Ok(Batch {
@@ -291,36 +305,39 @@ impl SqliteIndex {
         })
     }
 
+    /// The hit of the Revision that `entry` committed; none for an erased Journal Entry.
     async fn new_hit(
         &self,
         store: &dyn Store,
+        state: &ProjectState,
         document: &Document,
         entry: &Entry,
-    ) -> Result<(DocId, NewHit), IndexError> {
+    ) -> Result<Option<(DocId, NewHit)>, IndexError> {
         let doc = document.id;
         let rev = entry.change.revision().ok_or_else(|| {
             IndexError::Database(format!("Change Log entry {} has no Revision", entry.seq))
         })?;
-        let bytes = store
-            .revision(&self.project, doc, rev)
-            .await?
-            .ok_or_else(|| StoreError::NotFound(format!("Revision {rev} of Document {doc}")))?;
-        let damaged = |reason: String| StoreError::Corrupt {
-            key: format!("revisions/{doc}/{rev}.md"),
-            reason,
-        };
-        let text = std::str::from_utf8(&bytes).map_err(|error| damaged(error.to_string()))?;
         let journal = document.kind == Kind::Journal;
-        let (tags, body) = if journal {
-            let file = Revision::<EntryFrontmatter>::parse(text)
-                .map_err(|error| damaged(error.to_string()))?;
-            (file.frontmatter.tags, file.body)
+        let content = if document.erased(rev).is_some() {
+            None
         } else {
-            let file = Revision::<DocumentFrontmatter>::parse(text)
-                .map_err(|error| damaged(error.to_string()))?;
-            (document.tags.clone(), file.body)
+            match store.revision(&self.project, doc, rev).await? {
+                Some(bytes) => Some(parse_content(document, rev, &bytes)?),
+                // Erased by an entry newer than the state this catch-up works from.
+                None if self.erased_since(store, state.head(), doc, rev).await? => None,
+                None => {
+                    return Err(
+                        StoreError::NotFound(format!("Revision {rev} of Document {doc}")).into(),
+                    );
+                }
+            }
         };
-        Ok((
+        let (tags, body, pins) = match content {
+            Some((tags, body)) => (tags, body, entry.envelope.pins.clone()),
+            None if journal => return Ok(None),
+            None => (document.tags.clone(), String::new(), Vec::new()),
+        };
+        Ok(Some((
             doc,
             NewHit {
                 seq: entry.seq,
@@ -328,11 +345,59 @@ impl SqliteIndex {
                 branch: entry.envelope.branch.clone().filter(|_| journal),
                 at: entry.envelope.at,
                 tags,
-                pins: entry.envelope.pins.clone(),
+                pins,
                 body,
             },
-        ))
+        )))
     }
+
+    /// Whether an entry after `head` erased the Revision.
+    async fn erased_since(
+        &self,
+        store: &dyn Store,
+        mut head: Option<Seq>,
+        doc: DocId,
+        rev: RevId,
+    ) -> Result<bool, IndexError> {
+        loop {
+            let entries = store
+                .entries_since(&self.project, head, self.batch.get())
+                .await?;
+            let Some(last) = entries.last() else {
+                return Ok(false);
+            };
+            if entries.iter().any(|entry| {
+                matches!(entry.change, Change::Erased { doc: of, rev: gone, .. }
+                    if of == doc && gone == rev)
+            }) {
+                return Ok(true);
+            }
+            head = Some(last.seq);
+        }
+    }
+}
+
+/// The tags and body of a Revision file.
+fn parse_content(
+    document: &Document,
+    rev: RevId,
+    bytes: &[u8],
+) -> Result<(Vec<String>, String), IndexError> {
+    let doc = document.id;
+    let damaged = |reason: String| StoreError::Corrupt {
+        key: format!("revisions/{doc}/{rev}.md"),
+        reason,
+    };
+    let text = std::str::from_utf8(bytes).map_err(|error| damaged(error.to_string()))?;
+    Ok(if document.kind == Kind::Journal {
+        let file = Revision::<EntryFrontmatter>::parse(text)
+            .map_err(|error| damaged(error.to_string()))?;
+        (file.frontmatter.tags, file.body)
+    } else {
+        let file = Revision::<DocumentFrontmatter>::parse(text)
+            .map_err(|error| damaged(error.to_string()))?;
+        (document.tags.clone(), file.body)
+    })
 }
 
 #[async_trait]
@@ -443,15 +508,10 @@ fn path_in(
     store: StoreId,
     project: &ProjectId,
 ) -> Result<PathBuf, IndexError> {
-    // The XDG specification says to ignore a relative path.
-    let cache = cache_home
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home.map(|home| home.join(".cache")))
-        .ok_or_else(|| IndexError::Open {
-            path: "~/.cache/mcp-docs/index".to_owned(),
-            reason: "there is no home directory; set XDG_CACHE_HOME".to_owned(),
-        })?;
+    let cache = cache_root(cache_home, home).ok_or_else(|| IndexError::Open {
+        path: "~/.cache/mcp-docs/index".to_owned(),
+        reason: "there is no home directory; set XDG_CACHE_HOME".to_owned(),
+    })?;
     let file = format!("{}.db", project.as_str().replace('/', "%2F"));
     Ok(cache
         .join("mcp-docs/index")
@@ -459,10 +519,21 @@ fn path_in(
         .join(file))
 }
 
+/// The user's cache directory: `$XDG_CACHE_HOME`, or `~/.cache`.
+pub(crate) fn cache_root(cache_home: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    // The XDG specification says to ignore a relative path.
+    cache_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))
+}
+
 fn connect(path: &Path) -> Result<Connection, Failure> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    // Deleted rows are overwritten rather than left in free pages, so that erased text goes.
+    connection.pragma_update_and_check(None, "secure_delete", true, |_| Ok(()))?;
     // Losing the last commits in a power cut only means catching up again.
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     // Checked without the write lock first, so that a busy writer does not block opening.
@@ -537,6 +608,8 @@ struct DocUpdate {
     older: Option<(DocId, bool)>,
     /// Every new Journal Entry, or the latest new Revision of another Document. Oldest first.
     hits: Vec<NewHit>,
+    /// The Revisions these entries erase, each with the entry that does.
+    erased: Vec<(Seq, RevId)>,
 }
 
 struct NewHit {
@@ -584,6 +657,20 @@ fn apply(connection: &mut Connection, batch: &Batch) -> Result<Applied, Failure>
     let stored = i64::try_from(last.0)
         .map_err(|error| IndexError::Database(format!("entry {last} is too large: {error}")))?;
     transaction.execute("UPDATE meta SET value = ?1 WHERE key = 'cursor'", [stored])?;
+    let erases = batch
+        .docs
+        .iter()
+        .flat_map(|update| &update.erased)
+        .any(|(seq, _)| seq.0 > cursor);
+    if erases {
+        // Deleted text lingers in older segments of the full-text index until they are
+        // merged, and one never indexed here as current may still be in them.
+        transaction.execute("INSERT INTO search (search) VALUES ('optimize')", [])?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('scrub', 1)",
+            [],
+        )?;
+    }
     transaction.commit()?;
     Ok(Applied {
         cursor: last.0,
@@ -655,6 +742,9 @@ fn apply_doc(
     if renamed {
         rename_hits(transaction, &doc, update)?;
     }
+    for (_, rev) in update.erased.iter().filter(|(seq, _)| seq.0 > cursor) {
+        erase_hit(transaction, &doc, update.kind, *rev)?;
+    }
     if let Some((older, superseded)) = update.older {
         transaction.execute(
             "UPDATE docs SET superseded = ?2 WHERE doc = ?1",
@@ -718,6 +808,71 @@ fn delete_hits(transaction: &Transaction<'_>, doc: &str) -> rusqlite::Result<()>
         transaction.prepare_cached(sql)?.execute([doc])?;
     }
     Ok(())
+}
+
+/// Drops the text of one Revision. A Journal Entry loses its hit; another Document keeps one
+/// without a body or references, if that Revision is what it shows.
+fn erase_hit(
+    transaction: &Transaction<'_>,
+    doc: &str,
+    kind: Kind,
+    rev: RevId,
+) -> rusqlite::Result<()> {
+    let Some(id) = transaction
+        .query_row(
+            "SELECT id FROM hits WHERE doc = ?1 AND rev = ?2",
+            params![doc, rev.to_string()],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let statements: &[&str] = if kind == Kind::Journal {
+        &[
+            "DELETE FROM refs WHERE hit = ?1",
+            "DELETE FROM search WHERE rowid = ?1",
+            "DELETE FROM hits WHERE id = ?1",
+        ]
+    } else {
+        &[
+            "DELETE FROM refs WHERE hit = ?1",
+            "UPDATE search SET body = '' WHERE rowid = ?1",
+            "UPDATE hits SET pins = '[]' WHERE id = ?1",
+        ]
+    };
+    for sql in statements {
+        transaction.prepare_cached(sql)?.execute([id])?;
+    }
+    Ok(())
+}
+
+/// Empties the write-ahead log after an erasure, so that no old page keeps the text. While
+/// another process is reading, it stays owed and the next catch-up tries again.
+fn scrub(connection: &mut Connection) -> Result<(), Failure> {
+    let owed = connection
+        .query_row("SELECT value FROM meta WHERE key = 'scrub'", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional();
+    match owed {
+        Ok(Some(1)) => {}
+        Ok(_) => return Ok(()),
+        Err(error) if is_busy(&error) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let blocked = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, bool>(0)
+    });
+    match blocked {
+        Ok(false) => match connection.execute("DELETE FROM meta WHERE key = 'scrub'", []) {
+            Err(error) if !is_busy(&error) => Err(error.into()),
+            _ => Ok(()),
+        },
+        Ok(true) => Ok(()),
+        Err(error) if is_busy(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Brings the searchable title and Slugs of a Document's earlier hits up to date.

@@ -12,17 +12,19 @@ use mcp_docs_core::credentials::Host;
 use mcp_docs_core::document::{AdrStatus, slugify};
 use mcp_docs_core::index::{Index, ScanIndex};
 use mcp_docs_core::ops::{
-    BRIEF_LIMIT, Engine, IndexFactory, Markdown, Operation, OpsError, ReadResponse, SearchResponse,
-    Settings, WarningCode, WriteResponse,
+    BRIEF_LIMIT, Engine, EraseRequest, ExportRequest, IndexFactory, Markdown, Operation, OpsError,
+    ReadResponse, SearchResponse, Settings, SweepRequest, WarningCode, WriteResponse,
 };
 use mcp_docs_core::reference::Staleness;
 use mcp_docs_core::state::Rejection;
-use mcp_docs_core::store::Seq;
+use mcp_docs_core::store::{ObjectBackend, Seq};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use ulid::Ulid;
 
 const MISSING_ID: &str = "00000000000000000000000000";
+const SECRET: &str = "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE";
 
 fn request<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).unwrap()
@@ -72,6 +74,7 @@ impl World {
             read_only: false,
             index: index(),
             sync_interval: Duration::ZERO,
+            sweep_stamps: Some(self.home.path().join("sweep")),
         }
     }
 
@@ -902,7 +905,7 @@ async fn several_removed_documents_with_one_slug_must_be_named_by_id() {
         .unwrap_err();
     assert!(matches!(
         moved,
-        OpsError::Rejected(Rejection::SlugTaken { .. })
+        OpsError::Rejected(Rejection::RestoreSlugTaken { .. })
     ));
     engine
         .restore(&[], request(json!({"document": ids[1], "slug": "thrice"})))
@@ -1165,23 +1168,627 @@ async fn a_conflict_is_followed_by_a_read_that_sees_the_winner() {
     assert_eq!(read(&slow, "doc/a").await.revision, winner.current_revision);
 }
 
-#[tokio::test]
-async fn startup_sweeps_old_staging_files() {
-    let world = World::named("demo");
-    doc(&world.engine(), "A", "x").await;
-    let leftover = world.store().join("projects/demo/log/leftover.json#1");
-    let recent = world.store().join("projects/demo/log/recent.json#2");
-    for path in [&leftover, &recent] {
-        fs::write(path, "x").unwrap();
-    }
+const DAYS: Duration = Duration::from_secs(48 * 60 * 60);
+
+fn age(path: &Path, by: Duration) {
     fs::File::options()
         .write(true)
-        .open(&leftover)
+        .open(path)
         .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(48 * 60 * 60))
+        .set_modified(SystemTime::now() - by)
         .unwrap();
+}
+
+/// A file in the Store as a crashed writer leaves one, last touched `old` ago.
+fn left_behind(world: &World, name: &str, old: Duration) -> PathBuf {
+    let path = world.store().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "x").unwrap();
+    age(&path, old);
+    path
+}
+
+fn orphan(world: &World, old: Duration) -> PathBuf {
+    let name = format!(
+        "projects/demo/revisions/{}/{}.md",
+        Ulid::generate(),
+        Ulid::generate()
+    );
+    left_behind(world, &name, old)
+}
+
+/// The files below a directory of the Store.
+fn files(world: &World, below: &str) -> Vec<PathBuf> {
+    let dir = world.store().join(below);
+    if !dir.exists() {
+        return Vec::new();
+    }
+    snapshot(&dir).into_iter().map(|(path, ..)| path).collect()
+}
+
+fn revision_file(world: &World, written: &WriteResponse, revision: impl ToString) -> PathBuf {
+    world.store().join(format!(
+        "projects/demo/revisions/{}/{}.md",
+        written.id,
+        revision.to_string()
+    ))
+}
+
+fn stamp(world: &World) -> PathBuf {
+    let mut stamps = fs::read_dir(world.home.path().join("sweep")).unwrap();
+    stamps.next().unwrap().unwrap().path()
+}
+
+#[tokio::test]
+async fn opening_a_store_sweeps_it_at_most_once_a_day() {
+    let world = World::named("demo");
+    let written = doc(&world.engine(), "A", "x").await;
+    let committed = revision_file(&world, &written, written.current_revision);
+    age(&committed, DAYS);
+    let leftover = left_behind(&world, "projects/demo/log/leftover.json#1", DAYS);
+    let unused = orphan(&world, DAYS);
+
+    // The first engine swept moments ago.
     read(&world.engine(), "doc/a").await;
-    assert!(!leftover.exists() && recent.exists());
+    assert!(leftover.exists() && unused.exists());
+
+    age(&stamp(&world), DAYS);
+    let recent = left_behind(&world, "projects/demo/log/recent.json#2", Duration::ZERO);
+    let young = orphan(&world, Duration::from_secs(60 * 60));
+    let shown = read(&world.engine(), "doc/a").await;
+    assert!(shown.meta.warnings.is_empty(), "{:?}", shown.meta.warnings);
+    assert!(!leftover.exists() && !unused.exists());
+    assert!(recent.exists() && young.exists() && committed.exists());
+
+    // Sweeping noted the time again.
+    let again = orphan(&world, DAYS);
+    read(&world.engine(), "doc/a").await;
+    assert!(again.exists());
+}
+
+#[tokio::test]
+async fn a_sweep_covers_every_project_keeps_what_the_log_names_and_can_just_look() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let first = doc(&engine, "A", "one").await;
+    let second = engine
+        .revise(
+            &[],
+            request(
+                json!({"document": "doc/a", "base_revision": first.current_revision,
+                           "body": "two"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let gone = doc(&engine, "Gone", "removed, but kept").await;
+    engine
+        .remove(
+            &[],
+            request(
+                json!({"document": "doc/gone", "base_revision": gone.current_revision,
+                           "reason": "old"}),
+            ),
+        )
+        .await
+        .unwrap();
+    world.project_config("other");
+    let elsewhere = doc(&engine, "B", "x").await;
+    world.project_config("demo");
+
+    let named = [
+        revision_file(&world, &first, first.current_revision),
+        revision_file(&world, &first, second.current_revision),
+        revision_file(&world, &gone, gone.current_revision),
+        world.store().join(format!(
+            "projects/other/revisions/{}/{}.md",
+            elsewhere.id, elsewhere.current_revision
+        )),
+    ];
+    named.iter().for_each(|path| age(path, DAYS));
+    let unused = orphan(&world, DAYS);
+    let young = orphan(&world, Duration::ZERO);
+    let leftover = left_behind(&world, "mcp-docs.json#7", DAYS);
+    // A Project whose first write never committed has no log at all.
+    let stranded = left_behind(
+        &world,
+        &format!(
+            "projects/never/revisions/{}/{}.md",
+            Ulid::generate(),
+            Ulid::generate()
+        ),
+        DAYS,
+    );
+    for seq in 1..=5 {
+        left_behind(
+            &world,
+            &format!("projects/demo/checkpoints/{}.json.zst", Seq(seq).key()),
+            Duration::ZERO,
+        );
+    }
+
+    let before = snapshot(&world.store());
+    let planned = engine
+        .sweep_store(SweepRequest {
+            dry_run: true,
+            ..SweepRequest::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&world.store()), before);
+    let done = engine.sweep_store(SweepRequest::default()).await.unwrap();
+    assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    assert_eq!(
+        serde_json::to_value(&planned.projects).unwrap(),
+        serde_json::to_value(&done.projects).unwrap()
+    );
+    assert_eq!(planned.staging_files, ["mcp-docs.json#7"]);
+    assert_eq!(done.staging_files, planned.staging_files);
+    let projects: Vec<(&str, usize, Vec<Seq>)> = done
+        .projects
+        .iter()
+        .map(|p| (p.project.as_str(), p.revisions.len(), p.checkpoints.clone()))
+        .collect();
+    assert_eq!(
+        projects,
+        [
+            ("demo", 1, vec![Seq(1), Seq(2)]),
+            ("never", 1, vec![]),
+            ("other", 0, vec![]),
+        ]
+    );
+    assert!(!unused.exists() && !leftover.exists() && !stranded.exists());
+    assert!(young.exists());
+    assert!(named.iter().all(|path| path.exists()));
+    assert_eq!(files(&world, "projects/demo/checkpoints").len(), 3);
+
+    let read_only = world
+        .read_only()
+        .sweep_store(SweepRequest::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(read_only, OpsError::ReadOnly), "{read_only}");
+}
+
+#[tokio::test]
+async fn a_sweep_names_a_store_of_the_user_config_and_never_creates_one() {
+    let world = World::named("demo");
+    let shared = world.home.path().join("shared");
+    world.user_config(&format!(
+        "[stores.shared]\nurl = \"file://{}\"\n",
+        shared.display()
+    ));
+    let engine = world.engine();
+    let named = || SweepRequest {
+        store: Some("shared".to_owned()),
+        ..SweepRequest::default()
+    };
+    let missing = engine.sweep_store(named()).await.unwrap_err();
+    assert!(
+        matches!(missing, OpsError::StoreMissing { .. }),
+        "{missing}"
+    );
+    assert!(!shared.exists());
+    let unknown = engine
+        .sweep_store(SweepRequest {
+            store: Some("nowhere".to_owned()),
+            ..SweepRequest::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(unknown, OpsError::UnknownStore { .. }),
+        "{unknown}"
+    );
+
+    ObjectBackend::open_folder(shared.clone()).await.unwrap();
+    let swept = engine.sweep_store(named()).await.unwrap();
+    assert_eq!(swept.store.url, format!("file://{}", shared.display()));
+    assert!(swept.projects.is_empty());
+}
+
+#[tokio::test]
+async fn a_halted_project_is_not_swept() {
+    let world = World::named("demo");
+    doc(&world.engine(), "A", "x").await;
+    let log = world.store().join("projects/demo/log");
+    fs::write(
+        log.join(format!("{}.json", Seq(2).key())),
+        r#"{"format":99}"#,
+    )
+    .unwrap();
+    let unused = orphan(&world, DAYS);
+    let swept = world
+        .engine()
+        .sweep_store(SweepRequest::default())
+        .await
+        .unwrap();
+    assert!(swept.projects[0].skipped.is_some());
+    assert_eq!(codes(&swept.warnings), [WarningCode::SweepFailed]);
+    assert!(unused.exists());
+}
+
+fn erasing(document: &str, revision: impl ToString) -> EraseRequest {
+    EraseRequest {
+        document: document.to_owned(),
+        revision: revision.to_string(),
+        reason: Some("held a credential".to_owned()),
+        ..EraseRequest::default()
+    }
+}
+
+/// Every place under the Store whose bytes hold `text`.
+fn holding(world: &World, text: &str) -> Vec<PathBuf> {
+    snapshot(&world.store())
+        .into_iter()
+        .filter(|(path, bytes, _)| {
+            let bytes = if path.extension().is_some_and(|ext| ext == "zst") {
+                zstd::decode_all(bytes.as_slice()).unwrap()
+            } else {
+                bytes.clone()
+            };
+            bytes
+                .windows(text.len())
+                .any(|found| found == text.as_bytes())
+        })
+        .map(|(path, ..)| path)
+        .collect()
+}
+
+#[tokio::test]
+async fn erasing_an_earlier_revision_leaves_nothing_of_it() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let first = doc(&engine, "Keys", &format!("{SECRET}\n")).await;
+    let second = engine
+        .revise(
+            &[],
+            request(
+                json!({"document": "doc/keys", "base_revision": first.current_revision,
+                           "body": "rotated\n"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let object = revision_file(&world, &first, first.current_revision);
+    // What a writer that crashed mid-write leaves next to the object, however recently.
+    let staged = object.with_extension("md#3");
+    fs::write(&staged, SECRET).unwrap();
+    assert_eq!(holding(&world, SECRET).len(), 2);
+
+    let asked = erasing("doc/keys", first.current_revision);
+    let about = engine.read_to_erase(&[], &asked).await.unwrap();
+    assert!(about.erased.is_none() && about.body.contains(SECRET));
+    let erased = engine.erase(&[], asked.clone()).await.unwrap();
+    assert_eq!(erased.erased, Some(first.current_revision));
+    assert_eq!(erased.revision, None);
+    assert_eq!(erased.current_revision, second.current_revision);
+    assert_eq!(erased.committed, Seq(3));
+    assert!(!object.exists() && !staged.exists());
+    assert_eq!(holding(&world, SECRET), Vec::<PathBuf>::new());
+    let entry = fs::read_to_string(
+        world
+            .store()
+            .join(format!("projects/demo/log/{}.json", Seq(3).key())),
+    )
+    .unwrap();
+    let entry: Value = serde_json::from_str(&entry).unwrap();
+    assert_eq!(entry["change"]["op"], "erased");
+    assert_eq!(entry["change"]["rev"], json!(first.current_revision));
+
+    let gone = engine
+        .read(
+            &[],
+            request(json!({"document": "doc/keys", "revision": first.current_revision})),
+        )
+        .await
+        .unwrap();
+    let marker = gone.erased.as_ref().unwrap();
+    assert_eq!(marker.seq, Seq(3));
+    assert_eq!(marker.reason.as_deref(), Some("held a credential"));
+    assert!(gone.body.is_empty());
+    assert!(gone.markdown().contains("Erased in Change Log entry 3"));
+    assert!(read(&engine, "doc/keys").await.erased.is_none());
+
+    let history = engine
+        .history(&[], request(json!({"document": "doc/keys"})))
+        .await
+        .unwrap();
+    assert_eq!(history.changes[0].operation, Operation::Erased);
+    assert_eq!(history.changes[0].revision, Some(first.current_revision));
+    assert_eq!(history.changes[2].erased, Some(Seq(3)));
+    assert!(history.markdown().contains("content erased in entry 3"));
+    // The past is shown without what has been destroyed since.
+    let then = engine
+        .export(
+            &[],
+            ExportRequest {
+                as_of: Some(Seq(1)),
+                ..ExportRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(then.files.is_empty());
+
+    // Again is not a second entry: it only makes sure the content is gone.
+    fs::create_dir_all(object.parent().unwrap()).unwrap();
+    fs::write(&object, SECRET).unwrap();
+    let again = engine.erase(&[], asked).await.unwrap();
+    assert_eq!(again.committed, Seq(3));
+    assert_eq!(codes(&again.meta.warnings), [WarningCode::AlreadyErased]);
+    assert!(!object.exists());
+}
+
+#[tokio::test]
+async fn erasing_a_journal_entry_rewrites_the_current_view() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let first = append(&engine, "Plain news.").await;
+    let second = append(&engine, &format!("Pasted {SECRET} by mistake.")).await;
+    let erased_entry = second.revision.unwrap();
+    assert_eq!(files(&world, "projects/demo/current/journal/main").len(), 2);
+
+    // The latest Entry is also the Journal's current one, and Entries go one at a time.
+    engine
+        .erase(&[], erasing("journal/main", erased_entry))
+        .await
+        .unwrap();
+    assert_eq!(holding(&world, SECRET), Vec::<PathBuf>::new());
+    assert_eq!(files(&world, "projects/demo/current/journal/main").len(), 1);
+    let latest = read(&engine, "journal/main").await;
+    assert_eq!(latest.revision, erased_entry);
+    assert!(latest.erased.is_some() && latest.body.is_empty());
+    let earlier = engine
+        .read(
+            &[],
+            request(json!({"document": "journal/main", "revision": first.revision})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier.body, "Plain news.");
+    assert!(
+        search(&engine, json!({"query": SECRET}))
+            .await
+            .results
+            .is_empty()
+    );
+    assert_eq!(search(&engine, json!({})).await.results.len(), 1);
+    let brief = engine.brief(&[], request(json!({}))).await.unwrap();
+    assert!(brief.brief.contains("Plain news."), "{}", brief.brief);
+    let resource = engine
+        .read_resource(&[], "mcp-docs://demo/journal/main")
+        .await
+        .unwrap();
+    assert!(
+        resource.contains("Erased in Change Log entry 3"),
+        "{resource}"
+    );
+
+    // The Journal goes on, and as a whole can still be removed and restored.
+    let third = append(&engine, "Later.").await;
+    engine
+        .remove(
+            &[],
+            request(
+                json!({"document": "journal/main", "base_revision": third.current_revision,
+                           "reason": "done"}),
+            ),
+        )
+        .await
+        .unwrap();
+    // Content can be destroyed without bringing the Document back to view.
+    engine
+        .erase(&[], erasing("journal/main", first.revision.unwrap()))
+        .await
+        .unwrap();
+    engine
+        .restore(&[], request(json!({"document": "journal/main"})))
+        .await
+        .unwrap();
+    assert_eq!(files(&world, "projects/demo/current/journal/main").len(), 1);
+}
+
+#[tokio::test]
+async fn a_frozen_adrs_current_revision_can_be_erased_because_nothing_can_replace_it() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let written = adr(
+        &engine,
+        "Use vault",
+        &format!("{SECRET} in [auth](repo:src/auth.rs).\n"),
+    )
+    .await;
+    let request_erase = erasing("adr/use-vault", written.current_revision);
+    let proposed = engine.erase(&[], request_erase.clone()).await.unwrap_err();
+    assert!(
+        matches!(proposed, OpsError::Rejected(Rejection::EraseCurrent { .. })),
+        "{proposed}"
+    );
+    engine
+        .set_adr_status(
+            &[],
+            request(
+                json!({"document": "adr/use-vault", "base_revision": written.current_revision,
+                           "status": "accepted"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let erased = engine.erase(&[], request_erase).await.unwrap();
+    assert!(erased.references.is_empty());
+    assert_eq!(holding(&world, SECRET), Vec::<PathBuf>::new());
+    assert!(files(&world, "projects/demo/current/adr").is_empty());
+    let shown = read(&engine, "adr/use-vault").await;
+    assert!(shown.erased.is_some() && shown.body.is_empty() && shown.references.is_empty());
+    assert_eq!(shown.title, "Use vault");
+    // Still found by name, with nothing of the body.
+    assert_eq!(
+        found(&search(&engine, json!({"query": "vault"})).await),
+        ["adr/use-vault"]
+    );
+    let repinned = engine
+        .repin(
+            &[],
+            request(json!({"document": "adr/use-vault", "base_revision": shown.current_revision})),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(repinned, OpsError::Rejected(Rejection::Erased { .. })),
+        "{repinned}"
+    );
+    engine
+        .set_adr_status(
+            &[],
+            request(
+                json!({"document": "adr/use-vault", "base_revision": shown.current_revision,
+                           "status": "deprecated"}),
+            ),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn what_cannot_be_erased_says_what_to_do_instead() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let written = doc(&engine, "A", "x").await;
+    let other = doc(&engine, "B", "y").await;
+    let current = erasing("doc/a", written.current_revision);
+    for refused in [
+        engine.erase(&[], current.clone()).await.map(drop),
+        engine.read_to_erase(&[], &current).await.map(drop),
+    ] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("Revise the Document"), "{refused}");
+        assert!(!refused.contains("Restore the Document"), "{refused}");
+    }
+    let foreign = engine
+        .erase(&[], erasing("doc/a", other.current_revision))
+        .await
+        .unwrap_err();
+    assert!(matches!(foreign, OpsError::NotFound { .. }), "{foreign}");
+    let nonsense = engine
+        .erase(&[], erasing("doc/a", "latest"))
+        .await
+        .unwrap_err();
+    assert!(matches!(nonsense, OpsError::InvalidInput(_)), "{nonsense}");
+    let entry = append(&engine, "z").await;
+    let blank = engine
+        .erase(
+            &[],
+            EraseRequest {
+                reason: Some(" ".to_owned()),
+                ..erasing("journal/main", entry.current_revision)
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(blank.to_string().contains("reason"), "{blank}");
+    engine
+        .remove(
+            &[],
+            request(
+                json!({"document": "doc/a", "base_revision": written.current_revision,
+                           "reason": "old"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let removed = engine.erase(&[], current.clone()).await.unwrap_err();
+    assert!(
+        removed.to_string().contains("Restore the Document first"),
+        "{removed}"
+    );
+    let read_only = world.read_only().erase(&[], current).await.unwrap_err();
+    assert!(matches!(read_only, OpsError::ReadOnly), "{read_only}");
+    assert!(revision_file(&world, &written, written.current_revision).exists());
+    assert_eq!(search(&engine, json!({})).await.meta.as_of, Some(Seq(4)));
+}
+
+#[tokio::test]
+async fn only_docs_proposed_adrs_and_journals_are_removed_and_the_slug_is_freed() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let remove = async |name: &str, base: &WriteResponse| {
+        engine
+            .remove(
+                &[],
+                request(
+                    json!({"document": name, "base_revision": base.current_revision,
+                               "reason": "obsolete"}),
+                ),
+            )
+            .await
+    };
+    let plain = doc(&engine, "Plain", "x").await;
+    let proposed = adr(&engine, "Maybe", "x").await;
+    let accepted = adr(&engine, "Yes", "x").await;
+    let rejected = adr(&engine, "No", "x").await;
+    for (name, written, status) in [
+        ("adr/yes", &accepted, "accepted"),
+        ("adr/no", &rejected, "rejected"),
+    ] {
+        engine
+            .set_adr_status(
+                &[],
+                request(
+                    json!({"document": name, "base_revision": written.current_revision,
+                               "status": status}),
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    let journal = append(&engine, "news").await;
+    for (name, written) in [("adr/yes", &accepted), ("adr/no", &rejected)] {
+        let frozen = remove(name, written).await.unwrap_err();
+        assert!(
+            matches!(frozen, OpsError::Rejected(Rejection::Frozen { .. })),
+            "{frozen}"
+        );
+    }
+    for (name, written) in [
+        ("doc/plain", &plain),
+        ("adr/maybe", &proposed),
+        ("journal/main", &journal),
+    ] {
+        assert!(remove(name, written).await.unwrap().removed);
+    }
+    // Every Slug is free again.
+    let replacement = doc(&engine, "Plain", "new").await;
+    adr(&engine, "Maybe", "new").await;
+    let fresh = append(&engine, "other news").await;
+    assert_ne!(replacement.id, plain.id);
+    assert_ne!(fresh.id, journal.id);
+
+    for (name, id) in [
+        ("doc/plain", plain.id),
+        ("adr/maybe", proposed.id),
+        ("journal/main", journal.id),
+    ] {
+        // By the Slug it had, although a live Document holds that now.
+        let taken = engine
+            .restore(&[], request(json!({"document": name})))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&taken, OpsError::Rejected(Rejection::RestoreSlugTaken { doc, .. }) if *doc == id),
+            "{taken}"
+        );
+        assert!(taken.to_string().contains("--slug"), "{taken}");
+        let back = engine
+            .restore(
+                &[],
+                request(json!({"document": name, "slug": format!("old-{}", id.to_string().to_lowercase())})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(back.id, id);
+        assert!(!back.removed);
+    }
 }
 
 #[tokio::test]

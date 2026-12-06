@@ -227,7 +227,10 @@ async fn newer_layout_is_read_only(fixture: Fixture) {
         newer.append(&project, &entry(2), &[]).await.map(drop),
         newer.put_checkpoint(&project, Seq(1), body("c")).await,
         newer.write_current_view(&project, &[]).await,
-        newer.sweep(&project, &HashSet::new(), DAY).await.map(drop),
+        newer
+            .sweep(&project, &HashSet::new(), DAY, false)
+            .await
+            .map(drop),
     ];
     for result in refused {
         assert!(matches!(
@@ -467,12 +470,15 @@ async fn sweep_deletes_only_old_orphans(fixture: Fixture) {
         .unwrap();
     let referenced = HashSet::from([kept]);
 
-    let young = store.sweep(&project, &referenced, DAY).await.unwrap();
+    let young = store
+        .sweep(&project, &referenced, DAY, false)
+        .await
+        .unwrap();
     assert!(young.revisions.is_empty());
 
     tokio::time::sleep(Duration::from_millis(50)).await;
     let swept = store
-        .sweep(&project, &referenced, Duration::from_millis(10))
+        .sweep(&project, &referenced, Duration::from_millis(10), false)
         .await
         .unwrap();
     assert_eq!(swept.revisions, [orphan]);
@@ -480,6 +486,121 @@ async fn sweep_deletes_only_old_orphans(fixture: Fixture) {
     assert!(revision(&project, orphan).await.unwrap().is_none());
     assert!(revision(&project, kept).await.unwrap().is_some());
     assert!(revision(&nested, other).await.unwrap().is_some());
+}
+
+async fn erasing_deletes_one_revision_and_may_be_repeated(fixture: Fixture) {
+    let store = fixture.open().await;
+    let project = project();
+    let doc = DocId::generate();
+    let (gone, kept) = (RevId::generate(), RevId::generate());
+    store
+        .append(
+            &project,
+            &entry(1),
+            &[(doc, gone, body("gone")), (doc, kept, body("kept"))],
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        store.erase_revision(&project, doc, gone).await.unwrap();
+    }
+    assert!(store.revision(&project, doc, gone).await.unwrap().is_none());
+    assert!(store.revision(&project, doc, kept).await.unwrap().is_some());
+}
+
+async fn projects_are_found_by_their_logs_and_revisions(fixture: Fixture) {
+    let store = fixture.open().await;
+    assert!(store.projects().await.unwrap().is_empty());
+    let id = |text: &str| ProjectId::new(text).unwrap();
+    // A first write that lost its number leaves a Project with no log.
+    for name in [
+        "solo",
+        "github.com/me/demo",
+        "demo",
+        "demo/revisions/nested",
+    ] {
+        store
+            .append(
+                &id(name),
+                &entry(1),
+                &[(DocId::generate(), RevId::generate(), body("x"))],
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .put_checkpoint(&id("demo"), Seq(1), body("c"))
+        .await
+        .unwrap();
+    store
+        .write_current_view(
+            &id("demo"),
+            &[CurrentViewChange::Put {
+                path: "doc/a.md".to_owned(),
+                bytes: body("x"),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.projects().await.unwrap(),
+        [
+            "demo",
+            "demo/revisions/nested",
+            "github.com/me/demo",
+            "solo"
+        ]
+        .map(id)
+    );
+}
+
+async fn sweep_keeps_the_latest_three_checkpoints(fixture: Fixture) {
+    let store = fixture.open().await;
+    let project = project();
+    let orphan = (DocId::generate(), RevId::generate());
+    store
+        .append(&project, &entry(1), &[(orphan.0, orphan.1, body("x"))])
+        .await
+        .unwrap();
+    for seq in [5, 1, 4, 2, 3] {
+        store
+            .put_checkpoint(&project, Seq(seq), body("c"))
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let soon = Duration::from_millis(10);
+    let planned = store
+        .sweep(&project, &HashSet::new(), soon, true)
+        .await
+        .unwrap();
+    assert_eq!(planned.revisions, [orphan]);
+    assert_eq!(planned.checkpoints, [Seq(1), Seq(2)]);
+    assert_eq!(store.checkpoints(&project).await.unwrap().len(), 5);
+    assert!(
+        store
+            .revision(&project, orphan.0, orphan.1)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let swept = store
+        .sweep(&project, &HashSet::new(), soon, false)
+        .await
+        .unwrap();
+    assert_eq!(swept, planned);
+    assert_eq!(
+        store.checkpoints(&project).await.unwrap(),
+        [Seq(3), Seq(4), Seq(5)]
+    );
+    assert!(
+        store
+            .revision(&project, orphan.0, orphan.1)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 async fn probe_succeeds(fixture: Fixture) {
@@ -533,6 +654,9 @@ on_every_backend!(
     checkpoints_are_sorted_and_create_only,
     current_view_puts_and_deletes,
     sweep_deletes_only_old_orphans,
+    sweep_keeps_the_latest_three_checkpoints,
+    erasing_deletes_one_revision_and_may_be_repeated,
+    projects_are_found_by_their_logs_and_revisions,
     probe_succeeds,
 );
 
@@ -607,8 +731,11 @@ async fn sweep_removes_old_staging_files() {
         stage("someone-elses-file#1", 2 * DAY),
     ];
 
-    let report = store.sweep(&project, &HashSet::new(), DAY).await.unwrap();
-    assert_eq!(report.staging_files, old.len());
+    let report = store
+        .sweep(&project, &HashSet::new(), DAY, false)
+        .await
+        .unwrap();
+    assert_eq!(report.staging_files.len(), old.len());
     assert!(old.iter().all(|path| !path.exists()));
     assert!(kept.iter().all(|path| path.exists()));
     assert!(store.entry(&project, Seq(1)).await.unwrap().is_some());

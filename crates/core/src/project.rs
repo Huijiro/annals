@@ -1,10 +1,11 @@
 //! A Project in a Store: reading it, and committing changes to it under the commit rule
 //! (spec §5, ADR 0006).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
@@ -20,7 +21,7 @@ use crate::revision::{DocumentFrontmatter, EntryFrontmatter, FrontmatterError, R
 use crate::state::{CheckpointError, Document, ProjectState, Rejection, ReplayError};
 use crate::store::{
     AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, ENTRY_FORMAT, Entry,
-    ProjectId, RevId, Seq, Store, StoreError,
+    ProjectId, RevId, Seq, Store, StoreError, SweepReport,
 };
 
 pub const DEFAULT_CHECKPOINT_INTERVAL: NonZeroU64 = NonZeroU64::MIN.saturating_add(999);
@@ -61,6 +62,16 @@ pub enum ProjectError {
     MissingRevision { doc: DocId, rev: RevId },
     #[error("Change Log entry {0} is missing from the Store. Check the Store")]
     MissingEntry(Seq),
+    #[error(
+        "Change Log entry {seq} records the erasure of Revision {rev} of Document {doc}, but its \
+         content is not gone from the Store yet: {source}. Run the same erase again to finish it"
+    )]
+    ErasureIncomplete {
+        seq: Seq,
+        doc: DocId,
+        rev: RevId,
+        source: Box<ProjectError>,
+    },
     #[error("gave up after {0} attempts because other writers kept committing first. Retry")]
     Contended(u32),
     #[error(
@@ -106,6 +117,11 @@ pub enum Warning {
     Checkpoint(#[source] ProjectError),
     #[error("the change is committed, but the Current View was not updated: {0}")]
     CurrentView(#[source] ProjectError),
+    #[error(
+        "the Revision had already been erased, by Change Log entry {0}, so no entry was added. \
+         Its content was deleted again in case that had not finished"
+    )]
+    AlreadyErased(Seq),
 }
 
 /// Where syncing stopped: at an entry this binary cannot understand (ADR 0009). Everything
@@ -205,6 +221,9 @@ pub struct Reading {
     pub body: String,
     pub envelope: RevisionEnvelope,
     pub references: Vec<ReferenceStatus>,
+    /// The entry that erased the Revision. The body and Repo References are then empty, and
+    /// the frontmatter holds only what the Change Log still knows.
+    pub erased: Option<Entry>,
     pub as_of: Seq,
 }
 
@@ -703,6 +722,104 @@ impl Project {
         .await
     }
 
+    /// Destroys the content of one Revision or Journal Entry (ADR 0008): commits the `erased`
+    /// entry, then deletes the object and rewrites the Current View. Erasing what is already
+    /// erased deletes again, which finishes an erasure that failed after its commit.
+    pub async fn erase(
+        &self,
+        context: &WriteContext,
+        target: &DocRef,
+        rev: RevId,
+        reason: Option<&str>,
+    ) -> Result<Committed> {
+        let checkout = Checkout::of(context.repo.clone(), Vec::new()).await?;
+        let (doc, earlier) = {
+            let state = self.synced().await?;
+            let document = state.resolve(target)?;
+            (document.id, document.erased(rev))
+        };
+        let committed = match earlier {
+            Some(seq) => Committed {
+                entry: self.entry(seq).await?,
+                warnings: vec![Warning::AlreadyErased(seq)],
+            },
+            None => {
+                self.commit(context, &checkout, |_| {
+                    Ok(Plan::without_revision(
+                        Change::Erased {
+                            doc,
+                            rev,
+                            reason: reason.map(str::to_owned),
+                        },
+                        None,
+                    ))
+                })
+                .await?
+            }
+        };
+        match self.destroy(doc, rev).await {
+            Ok(()) => Ok(committed),
+            Err(source) => Err(ProjectError::ErasureIncomplete {
+                seq: committed.entry.seq,
+                doc,
+                rev,
+                source: Box::new(source),
+            }),
+        }
+    }
+
+    /// Removes what an erased Revision said from the Store.
+    async fn destroy(&self, doc: DocId, rev: RevId) -> Result<()> {
+        self.store.erase_revision(&self.id, doc, rev).await?;
+        if !self.writes_views() {
+            return Ok(());
+        }
+        let mut state = self.state.lock().await;
+        self.catch_up(&mut state).await?;
+        let Some(document) = state.document(doc) else {
+            return Ok(());
+        };
+        let current = view_files(document);
+        // An earlier rewrite may have failed and left the content under any name the Document
+        // has had, so those are cleared too, unless another Document holds the name now.
+        let stale: BTreeMap<String, RevId> = document
+            .slugs()
+            .filter(|slug| {
+                state
+                    .by_slug(document.kind, slug)
+                    .is_none_or(|holder| holder.id == doc)
+            })
+            .map(|slug| (view_path(document.kind, slug, rev), rev))
+            .collect();
+        self.write_views(document, &stale, &current).await
+    }
+
+    /// Deletes what the Change Log does not need: Revisions it never named or has erased, once
+    /// older than `grace`, old staging files and surplus Checkpoints. With `dry_run`, only
+    /// reports them. A log that cannot be read to its end is not swept, because entries past
+    /// the halt may name Revisions that would look unused.
+    pub async fn sweep(&self, grace: Duration, dry_run: bool) -> Result<SweepReport> {
+        let keep: HashSet<(DocId, RevId)> = self
+            .synced()
+            .await?
+            .documents()
+            .flat_map(|document| {
+                document
+                    .revisions
+                    .iter()
+                    .filter(|record| record.erased.is_none())
+                    .map(|record| (document.id, record.rev))
+            })
+            .collect();
+        Ok(self.store.sweep(&self.id, &keep, grace, dry_run).await?)
+    }
+
+    /// The entry that erased the Revision, as of the last sync. Asked of the newest state even
+    /// when an older one is being shown, because the content is gone for every one of them.
+    async fn erasure(&self, doc: DocId, rev: RevId) -> Option<Seq> {
+        self.state.lock().await.document(doc)?.erased(rev)
+    }
+
     /// Syncs, then reads the current Revision, or the one named. Staleness is judged against
     /// `repo`.
     pub async fn read(
@@ -754,20 +871,44 @@ impl Project {
         let record = document.revision(rev).ok_or_else(|| Rejection::NotFound {
             what: format!("Revision {rev} of Document {}", document.id),
         })?;
-        let (frontmatter, body) = if document.kind == Kind::Journal {
-            let file: Revision<EntryFrontmatter> = self.revision_file(document.id, rev).await?;
-            (Frontmatter::JournalEntry(file.frontmatter), file.body)
-        } else {
-            let file = self.document_file(document.id, rev).await?;
-            // Status changes and restores alter a Document without writing a Revision.
-            let frontmatter = if rev == document.current {
-                document.frontmatter()
-            } else {
-                file.frontmatter
-            };
-            (Frontmatter::Document(frontmatter), file.body)
+        let committed = self.entry(record.seq).await?;
+        let mut erased = match record.erased {
+            Some(seq) => Some(seq),
+            None => self.erasure(document.id, rev).await,
         };
-        let envelope = self.entry(record.seq).await?.envelope;
+        let mut content = None;
+        if erased.is_none() {
+            match self.content(&document, rev).await {
+                Ok(found) => content = Some(found),
+                // Another process may have erased it since the last sync.
+                Err(error @ ProjectError::MissingRevision { .. }) => {
+                    self.sync_readable().await?;
+                    erased = self.erasure(document.id, rev).await;
+                    if erased.is_none() {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let (frontmatter, body) = content.unwrap_or_else(|| {
+            let frontmatter = match &committed.change {
+                Change::AppendJournal {
+                    journal, corrects, ..
+                } => Frontmatter::JournalEntry(EntryFrontmatter {
+                    journal: *journal,
+                    tags: Vec::new(),
+                    corrects: *corrects,
+                }),
+                _ => Frontmatter::Document(document.frontmatter()),
+            };
+            (frontmatter, String::new())
+        });
+        let erased = match erased {
+            Some(seq) => Some(self.entry(seq).await?),
+            None => None,
+        };
+        let envelope = committed.envelope;
         let references = repo_references(&body)?;
         let pins = envelope.pins.clone();
         let repo = repo.cloned();
@@ -782,8 +923,25 @@ impl Project {
             body,
             envelope,
             references,
+            erased,
             as_of,
         })
+    }
+
+    /// The frontmatter and body of a Revision of the Document.
+    async fn content(&self, document: &Document, rev: RevId) -> Result<(Frontmatter, String)> {
+        if document.kind == Kind::Journal {
+            let file: Revision<EntryFrontmatter> = self.revision_file(document.id, rev).await?;
+            return Ok((Frontmatter::JournalEntry(file.frontmatter), file.body));
+        }
+        let file = self.document_file(document.id, rev).await?;
+        // Status changes and restores alter a Document without writing a Revision.
+        let frontmatter = if rev == document.current {
+            document.frontmatter()
+        } else {
+            file.frontmatter
+        };
+        Ok((Frontmatter::Document(frontmatter), file.body))
     }
 
     /// Every Change Log entry about a Document, oldest first.
@@ -841,13 +999,14 @@ impl Project {
         {
             warnings.push(Warning::Checkpoint(error));
         }
-        let writes_views = self
-            .capabilities
-            .as_ref()
-            .is_some_and(|c| c.current_view == CurrentViewSupport::ClientWrites);
-        if writes_views
+        // An erasure rewrites its views itself, after deleting the content, and fails if it
+        // cannot.
+        if self.writes_views()
+            && !matches!(entry.change, Change::Erased { .. })
             && let Some(document) = state.document(entry.change.doc())
-            && let Err(error) = self.write_views(document, old_views).await
+            && let Err(error) = self
+                .write_views(document, old_views, &view_files(document))
+                .await
         {
             warnings.push(Warning::CurrentView(error));
         }
@@ -859,9 +1018,19 @@ impl Project {
         Ok(self.store.put_checkpoint(&self.id, seq, bytes).await?)
     }
 
-    /// `old` is what the Document's views were before the commit.
-    async fn write_views(&self, document: &Document, old: &BTreeMap<String, RevId>) -> Result<()> {
-        let new = view_files(document);
+    fn writes_views(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .is_some_and(|c| c.current_view == CurrentViewSupport::ClientWrites)
+    }
+
+    /// `old` is what the Document's views were before the change, `new` what they are now.
+    async fn write_views(
+        &self,
+        document: &Document,
+        old: &BTreeMap<String, RevId>,
+        new: &BTreeMap<String, RevId>,
+    ) -> Result<()> {
         let mut changes: Vec<CurrentViewChange> = old
             .keys()
             .filter(|path| !new.contains_key(*path))
@@ -870,9 +1039,9 @@ impl Project {
         // A Journal Entry never changes, so only the files that are new need writing. That
         // keeps an append from reading the whole Journal.
         let puts: Vec<_> = new
-            .into_iter()
-            .filter(|(path, _)| document.kind != Kind::Journal || !old.contains_key(path))
-            .map(|(path, rev)| self.view_file(document, path, rev))
+            .iter()
+            .filter(|(path, _)| document.kind != Kind::Journal || !old.contains_key(*path))
+            .map(|(path, rev)| self.view_file(document, path.clone(), *rev))
             .collect();
         let puts: Vec<(String, String)> = futures::stream::iter(puts)
             .buffered(CONCURRENT_READS)
@@ -887,13 +1056,17 @@ impl Project {
 
     /// Every file of the Current View as `state` has it: its path and its Markdown.
     pub async fn view(&self, state: &ProjectState) -> Result<Vec<(String, String)>> {
-        let files: Vec<_> = state
-            .documents()
-            .flat_map(|document| {
-                view_files(document)
-                    .into_iter()
-                    .map(move |(path, rev)| self.view_file(document, path, rev))
-            })
+        let mut shown = Vec::new();
+        for document in state.documents() {
+            for (path, rev) in view_files(document) {
+                if self.erasure(document.id, rev).await.is_none() {
+                    shown.push((document, path, rev));
+                }
+            }
+        }
+        let files: Vec<_> = shown
+            .into_iter()
+            .map(|(document, path, rev)| self.view_file(document, path, rev))
             .collect();
         futures::stream::iter(files)
             .buffered(CONCURRENT_READS)
@@ -988,23 +1161,31 @@ fn replay(state: &mut ProjectState, entries: &[Entry]) -> Result<()> {
 }
 
 /// The Current View files of a Document, each with the Revision it shows: one per Journal
-/// Entry, and otherwise one for the Document. Removed Documents have none.
+/// Entry, and otherwise one for the Document. Removed Documents and erased content have none.
 fn view_files(document: &Document) -> BTreeMap<String, RevId> {
     if document.removed.is_some() {
         return BTreeMap::new();
     }
-    let (kind, slug) = (document.kind, &document.slug);
-    if kind != Kind::Journal {
-        return BTreeMap::from([(format!("{kind}/{slug}.md"), document.current)]);
-    }
     document
         .revisions
         .iter()
+        .filter(|record| document.kind == Kind::Journal || record.rev == document.current)
+        .filter(|record| record.erased.is_none())
         .map(|record| {
-            let (at, rev) = (view_stamp(record.rev), record.rev);
-            (format!("{kind}/{slug}/{at}-{rev}.md"), rev)
+            let path = view_path(document.kind, &document.slug, record.rev);
+            (path, record.rev)
         })
         .collect()
+}
+
+/// Where the Current View shows a Revision of a Document called `slug`.
+fn view_path(kind: Kind, slug: &Slug, rev: RevId) -> String {
+    if kind == Kind::Journal {
+        let at = view_stamp(rev);
+        format!("{kind}/{slug}/{at}-{rev}.md")
+    } else {
+        format!("{kind}/{slug}.md")
+    }
 }
 
 /// When a Revision was made, which its id begins with, in a form every filesystem accepts.

@@ -510,3 +510,59 @@ fn the_index_can_be_inspected_and_rebuilt() {
     let found = world.run(&["search", &WORD.to_lowercase()]).json();
     assert_eq!(documents(&found), ["doc/notes"]);
 }
+
+#[test]
+fn erasing_needs_yes_without_a_terminal_and_a_sweep_can_just_look() {
+    let world = World::new();
+    let entry = world.run(&["journal", WORD]).json();
+    let revision = entry["revision"].as_str().unwrap();
+    let args = ["erase", "journal/main", "--revision", revision];
+    let unasked = world.run(&args).fails(2);
+    assert!(unasked.contains("--yes"), "{unasked}");
+    assert_eq!(world.run(&["read", "journal/main"]).json()["body"], WORD);
+
+    let erased = world
+        .run(&[&args[..], &["--yes", "--reason", "a mistake"]].concat())
+        .json();
+    assert_eq!(erased["erased"], revision);
+    let shown = world.run(&["read", "journal/main"]).json();
+    assert_eq!(shown["body"], "");
+    assert_eq!(shown["erased"]["reason"], "a mistake");
+    assert_eq!(
+        documents(&world.run(&["search", WORD]).json()),
+        Vec::<&str>::new()
+    );
+    let history = world.run(&["history", "journal/main"]).json();
+    assert_eq!(history["changes"][0]["operation"], "erased");
+
+    let unused = world.repo().join(
+        ".mcp-docs/projects/demo/revisions/01ARZ3NDEKTSV4RRFFQ69G5FAV/01ARZ3NDEKTSV4RRFFQ69G5FAV.md",
+    );
+    std::fs::create_dir_all(unused.parent().unwrap()).unwrap();
+    std::fs::File::create(&unused)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60))
+        .unwrap();
+    let sweep = |args: &[&str]| -> Value {
+        let ran = world.run(&[&["store", "sweep"][..], args].concat());
+        assert_eq!(ran.0.status.code(), Some(0), "{}", ran.stderr());
+        serde_json::from_str(&ran.stdout()).unwrap()
+    };
+    let planned = sweep(&["--dry-run", "--json"]);
+    assert_eq!(planned["dry_run"], true);
+    assert_eq!(
+        planned["projects"][0]["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(unused.exists());
+    let done = sweep(&[]);
+    assert_eq!(done["projects"], planned["projects"]);
+    assert!(!unused.exists());
+    let missing = world
+        .run(&["store", "sweep", "--store", "nowhere"])
+        .fails(1);
+    assert!(missing.contains("nowhere"), "{missing}");
+}

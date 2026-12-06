@@ -10,6 +10,7 @@ mod markdown;
 mod queries;
 mod resolve;
 mod staleness;
+mod sweep;
 mod types;
 mod writes;
 

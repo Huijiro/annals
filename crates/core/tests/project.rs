@@ -5,7 +5,7 @@ mod common;
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -99,6 +99,7 @@ struct Rigged {
     always_taken: bool,
     current_view: CurrentViewSupport,
     failing_checkpoints: bool,
+    failing_erasure: AtomicBool,
 }
 
 impl Rigged {
@@ -110,6 +111,7 @@ impl Rigged {
             always_taken: false,
             current_view: CurrentViewSupport::ClientWrites,
             failing_checkpoints: false,
+            failing_erasure: AtomicBool::new(false),
         }
     }
 
@@ -194,13 +196,25 @@ impl Store for Rigged {
         self.inner.write_current_view(project, changes).await
     }
 
+    async fn erase_revision(&self, project: &ProjectId, doc: DocId, rev: RevId) -> Result<()> {
+        if self.failing_erasure.load(Ordering::SeqCst) {
+            return Err(StoreError::NotFound("the bucket".to_owned()));
+        }
+        self.inner.erase_revision(project, doc, rev).await
+    }
+
+    async fn projects(&self) -> Result<Vec<ProjectId>> {
+        self.inner.projects().await
+    }
+
     async fn sweep(
         &self,
         project: &ProjectId,
         referenced: &HashSet<(DocId, RevId)>,
         grace: Duration,
+        dry_run: bool,
     ) -> Result<SweepReport> {
-        self.inner.sweep(project, referenced, grace).await
+        self.inner.sweep(project, referenced, grace, dry_run).await
     }
 }
 
@@ -463,7 +477,7 @@ async fn the_current_view_follows_creation_rename_removal_and_restore() {
         .unwrap());
     assert!(matches!(
         project.restore(&writer, doc, None).await,
-        Err(ProjectError::Rejected(Rejection::SlugTaken { by, .. })) if by == usurper
+        Err(ProjectError::Rejected(Rejection::RestoreSlugTaken { by, .. })) if by == usurper
     ));
     let restored = project
         .restore(&writer, doc, Some(slug("back")))
@@ -891,4 +905,178 @@ async fn the_log_stores_typed_operations() {
     assert_eq!(json["change"]["op"], "append_journal");
     assert_eq!(json["envelope"]["author"]["name"], "Test");
     assert!(json["envelope"]["at"].as_str().unwrap().ends_with('Z'));
+}
+
+const SECRET: &str = "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE";
+
+#[tokio::test]
+async fn checkpoints_never_hold_a_body_and_remember_erasures() {
+    let fixture = Fixture::folder().await;
+    let project = fixture
+        .open()
+        .await
+        .with_checkpoint_interval(NonZeroU64::MIN);
+    let writer = detached();
+    let (doc, first) = ids(&project
+        .create(&writer, new(Kind::Doc, "keys", SECRET))
+        .await
+        .unwrap());
+    ids(&project
+        .revise(&writer, &doc.into(), edit(first, "rotated"))
+        .await
+        .unwrap());
+    project
+        .erase(&writer, &doc.into(), first, None)
+        .await
+        .unwrap();
+    for seq in fixture.store.checkpoints(&id()).await.unwrap() {
+        let bytes = fixture.store.checkpoint(&id(), seq).await.unwrap().unwrap();
+        let json = zstd::decode_all(&bytes[..]).unwrap();
+        assert!(!String::from_utf8(json).unwrap().contains(SECRET), "{seq}");
+    }
+    // A new client starts from the latest Checkpoint.
+    let reading = fixture
+        .open()
+        .await
+        .read(&doc.into(), Some(first), None)
+        .await
+        .unwrap();
+    assert!(reading.erased.is_some() && reading.body.is_empty());
+    // A client that has not heard yet finds the content gone, and then why.
+    let stale = project.read_synced(&doc.into(), Some(first), None).await;
+    assert!(stale.unwrap().erased.is_some());
+}
+
+#[tokio::test]
+async fn a_reader_that_has_not_synced_learns_of_an_erasure() {
+    let fixture = Fixture::memory().await;
+    let project = fixture.open().await;
+    let writer = detached();
+    let (journal, entry) = ids(&project
+        .append_journal(&writer, note(Some("journal/work"), SECRET))
+        .await
+        .unwrap());
+    let behind = fixture.open().await;
+    project
+        .erase(&writer, &journal.into(), entry, None)
+        .await
+        .unwrap();
+    let reading = behind
+        .read_synced(&journal.into(), None, None)
+        .await
+        .unwrap();
+    assert!(reading.erased.is_some() && reading.body.is_empty());
+}
+
+#[tokio::test]
+async fn an_erasure_the_store_cannot_finish_says_so_and_can_be_run_again() {
+    let fixture = Fixture::folder().await;
+    let rigged = Arc::new(Rigged::new(fixture.store.clone()));
+    let project = Project::open(rigged.clone(), id()).await.unwrap();
+    let writer = detached();
+    let (journal, entry) = ids(&project
+        .append_journal(&writer, note(Some("journal/work"), SECRET))
+        .await
+        .unwrap());
+    rigged.failing_erasure.store(true, Ordering::SeqCst);
+    let error = project
+        .erase(&writer, &journal.into(), entry, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ProjectError::ErasureIncomplete { seq: Seq(2), .. }),
+        "{error}"
+    );
+    // The entry stands, so nothing shows the content, though the object is still there.
+    let reading = project.read(&journal.into(), None, None).await.unwrap();
+    assert!(reading.erased.is_some() && reading.body.is_empty());
+    let demo = id();
+    let object = || fixture.store.revision(&demo, journal, entry);
+    assert!(object().await.unwrap().is_some());
+
+    rigged.failing_erasure.store(false, Ordering::SeqCst);
+    let done = project
+        .erase(&writer, &journal.into(), entry, None)
+        .await
+        .unwrap();
+    assert_eq!(done.entry.seq, Seq(2));
+    assert!(matches!(
+        done.warnings[..],
+        [Warning::AlreadyErased(Seq(2))]
+    ));
+    assert!(object().await.unwrap().is_none());
+    assert!(fixture.views("journal/work").is_empty());
+}
+
+#[tokio::test]
+async fn erasing_clears_views_left_under_a_former_slug() {
+    let fixture = Fixture::folder().await;
+    let rigged = Arc::new(Rigged::new(fixture.store.clone()));
+    let project = Project::open(rigged, id()).await.unwrap();
+    let writer = detached();
+    let (doc, first) = ids(&project
+        .create(&writer, new(Kind::Doc, "old-name", SECRET))
+        .await
+        .unwrap());
+    let root = fixture._temp.as_ref().unwrap().path();
+    let former = root.join("projects/demo/current/doc/old-name.md");
+    let left = std::fs::read(&former).unwrap();
+    project
+        .revise(
+            &writer,
+            &doc.into(),
+            Revise {
+                slug: Some(slug("new-name")),
+                ..edit(first, "rotated")
+            },
+        )
+        .await
+        .unwrap();
+    // As when the rewrite that should have removed it failed.
+    std::fs::write(&former, left).unwrap();
+    project
+        .erase(&writer, &doc.into(), first, None)
+        .await
+        .unwrap();
+    assert!(!former.exists());
+    let shown = fixture.view("doc/new-name.md").await.unwrap();
+    assert!(shown.ends_with("rotated"), "{shown}");
+}
+
+#[tokio::test]
+async fn sweeping_never_takes_what_the_log_names() {
+    let fixture = Fixture::folder().await;
+    let project = fixture
+        .open()
+        .await
+        .with_checkpoint_interval(NonZeroU64::MIN);
+    let writer = detached();
+    let (doc, first) = ids(&project
+        .create(&writer, new(Kind::Doc, "a", "one"))
+        .await
+        .unwrap());
+    let mut base = first;
+    for body in ["two", "three", "four"] {
+        base = ids(&project
+            .revise(&writer, &doc.into(), edit(base, body))
+            .await
+            .unwrap())
+        .1;
+    }
+    // With no grace at all, every Revision named by the log still stays.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = project.sweep(Duration::ZERO, false).await.unwrap();
+    assert_eq!(report.revisions, []);
+    assert_eq!(report.checkpoints, [Seq(1)]);
+    assert_eq!(
+        fixture.store.checkpoints(&id()).await.unwrap(),
+        [Seq(2), Seq(3), Seq(4)]
+    );
+    let reading = fixture
+        .open()
+        .await
+        .read(&doc.into(), Some(first), None)
+        .await
+        .unwrap();
+    assert_eq!(reading.body, "one");
 }

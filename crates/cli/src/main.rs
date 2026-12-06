@@ -61,7 +61,7 @@ async fn main() -> ExitCode {
         Command::Write(command) => write::run(&global, command).await,
         Command::Export(args) => export::run(&global, args).await,
         Command::Index(command) => index::run(&global, command).await,
-        Command::Store { command } => store_cmd::run(command).await,
+        Command::Store { command } => store_cmd::run(&global, command).await,
         Command::Credentials { command } => credentials_cmd::run(*command).await,
     };
     match done {

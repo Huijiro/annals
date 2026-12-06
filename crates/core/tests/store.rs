@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::BoxStream;
+use jiff::Timestamp;
+use mcp_docs_core::change::{Author, Change, RevisionEnvelope};
 use mcp_docs_core::store::{
     AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ObjectBackend,
     ProjectId, RevId, Seq, Store, StoreError, open_store,
@@ -73,7 +75,24 @@ fn entry(seq: u64) -> Entry {
         format: ENTRY_FORMAT,
         seq: Seq(seq),
         write_id: Ulid::generate(),
-        payload: json!({ "note": "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE" }),
+        change: Change::Remove {
+            doc: DocId::generate(),
+            base: RevId::generate(),
+            reason: "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE".to_owned(),
+        },
+        envelope: RevisionEnvelope {
+            author: Author {
+                name: "Test".to_owned(),
+                email: "test@example.invalid".to_owned(),
+            },
+            at: Timestamp::UNIX_EPOCH,
+            repo: None,
+            branch: None,
+            head: None,
+            base_revision: None,
+            pins: Vec::new(),
+            dirty: false,
+        },
     }
 }
 

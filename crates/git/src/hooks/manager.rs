@@ -707,6 +707,16 @@ mod tests {
             "{text}"
         );
 
+        // husky 9 hooks are bare commands that its shim runs with `sh -e`.
+        let husky = "npm test\n";
+        let text = shell(Some(husky), Hook::PrePush).unwrap().unwrap();
+        assert!(text.starts_with("# >>> annals pre-push >>>\n"), "{text}");
+        assert!(
+            text.ends_with("# <<< annals pre-push <<<\nnpm test\n"),
+            "{text}"
+        );
+        assert_eq!(shell(Some(&text), Hook::PrePush), Ok(None));
+
         assert_eq!(
             shell(Some("annals hook pre-push \"$@\"\n"), Hook::PrePush),
             Ok(None)

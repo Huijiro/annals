@@ -40,7 +40,11 @@ The git setting wins over the User Config; `warn` is the default. The Project Co
 
 lefthook and pre-commit configs are edited as text between `# >>> annals <hook> >>>` and `# <<< annals <hook> <<<` markers and parsed again before being written; a shell hook gets a marked block at the top that passes git's input on. Re-running `setup` updates the block and does not duplicate it. If a file cannot be edited safely, `setup` says what to add by hand: make it run `annals hook <name>` with git's arguments and input.
 
-The lefthook, pre-commit and husky installs are tested against their config files, not against the tools themselves.
+Checked against the real tools on 2026-12-06 (husky 9.1.7 and 8.0.3, lefthook 2.3.1, pre-commit 4.7.0): each runs the installed hook, passes git's input on, and leaves its own hooks working. What to know:
+
+- **lefthook** runs the other commands of a hook even when annals blocks a push, unless the hook sets `piped: true`.
+- **pre-commit** hides what a passing hook says unless it is `verbose`, so the entry `setup` writes is. A hook it has not installed shims for does nothing, hence the `pre-commit install --hook-type …` follow-up.
+- **husky 8**: a hook file `setup` creates does not source `husky.sh`, so `HUSKY=0` does not turn it off. husky 9 skips it as it should. Existing husky 8 files keep their `husky.sh` line above the block.
 
 `setup` never commits. Hooks in `.git/hooks` are not committed anyway; changes to `.husky/`, `lefthook.yml` or `.pre-commit-config.yaml` are, and `setup` prints a suggested commit message for them.
 

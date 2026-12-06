@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::hooks::PrePushMode;
 use crate::credentials::{CredentialsConfig, Host, StoreCredentials};
 use crate::store::{Addressing, ProjectId, S3Location, S3Settings, StoreError, StoreId};
 
@@ -34,6 +35,13 @@ pub struct UserConfig {
     /// Project id to Store name.
     #[serde(default)]
     pub projects: BTreeMap<String, String>,
+    #[serde(default)]
+    pub hooks: HookSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct HookSettings {
+    pub pre_push: Option<PrePushMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -26,6 +26,9 @@ pub struct Host {
     pub home: PathBuf,
     pub cloudflare_api: String,
     pub cache: CacheLocation,
+    /// Only keys that are already cached may be used, and no source is asked: for a git hook,
+    /// which must neither wait nor prompt.
+    pub cached_only: bool,
 }
 
 /// The environment holds secrets, so it is left out.
@@ -34,6 +37,7 @@ impl fmt::Debug for Host {
         f.debug_struct("Host")
             .field("home", &self.home)
             .field("cache", &self.cache)
+            .field("cached_only", &self.cached_only)
             .finish_non_exhaustive()
     }
 }
@@ -48,6 +52,7 @@ impl Host {
             cloudflare_api: CLOUDFLARE_API.to_owned(),
             vars,
             cache,
+            cached_only: false,
         }
     }
 

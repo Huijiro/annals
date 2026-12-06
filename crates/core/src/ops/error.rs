@@ -31,6 +31,17 @@ pub enum OpsError {
     )]
     UnnameableDirectory { name: String },
     #[error(
+        "the Project id {project:?} is already taken in the Store at {url} by another \
+         repository. Choose another with `mcp-docs setup --project <id>`, or, if this repository \
+         is that Project, commit {PROJECT_CONFIG} with `project = \"{project}\"` yourself"
+    )]
+    ProjectTaken { project: String, url: String },
+    #[error(
+        "the User Config records no store_id for the Store at {url}, so its Index cannot be \
+         found without reading the Store. Add the Store with `mcp-docs store add`"
+    )]
+    NoStoreId { url: String },
+    #[error(
         "the User Config names the Store {name:?} but does not define it. Add [stores.{name}] with \
          a url, or fix the name"
     )]

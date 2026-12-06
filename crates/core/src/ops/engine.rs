@@ -11,15 +11,15 @@ use mcp_docs_git::Repo;
 use tokio::sync::Mutex;
 
 use super::config::{StoreConfig, UserConfig};
-use super::resolve::{Location, Resolution, resolve};
+use super::resolve::{Address, Location, Resolution, resolve};
 use super::types::{Meta, StoreInfo, Warning, WarningCode};
 use super::{OpsError, Result};
 use crate::credentials::Host;
 use crate::index::{Index, IndexError};
 use crate::project::{Halt, Project};
 use crate::store::{
-    LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, folder_of,
-    open_s3, open_store,
+    LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, open_s3,
+    open_store,
 };
 
 /// Reads and searches within this long of the last catch-up use what it found.
@@ -49,6 +49,11 @@ pub struct Settings {
     pub read_only: bool,
     pub index: IndexFactory,
     pub sync_interval: Duration,
+    /// Clean up crashed writers' leftovers when a Project is opened.
+    pub sweep: bool,
+    /// The version of the agent skill this binary installs, so that the Brief can say when
+    /// the installed one has fallen behind.
+    pub skill_version: Option<u32>,
 }
 
 impl Settings {
@@ -60,6 +65,8 @@ impl Settings {
             read_only: false,
             index,
             sync_interval: SYNC_INTERVAL,
+            sweep: true,
+            skill_version: None,
         }
     }
 }
@@ -78,8 +85,8 @@ struct Opened {
 }
 
 #[derive(Clone)]
-struct OpenedStore {
-    store: Arc<dyn Store>,
+pub(super) struct OpenedStore {
+    pub store: Arc<dyn Store>,
     folder: Option<PathBuf>,
     /// The User Config entry it was opened from; none for an In-repo Store.
     config: Option<StoreConfig>,
@@ -285,20 +292,11 @@ impl Engine {
             store: location,
         } = resolution;
         let in_repo = matches!(location, Location::InRepo { .. });
-        let (url, folder, config) = match location {
-            Location::InRepo { root } => (format!("file://{}", root.display()), Some(root), None),
-            Location::Configured { config, base } => {
-                let url = config.url.clone();
-                let folder = folder_of(&url, base.as_deref()).map_err(|source| OpsError::Open {
-                    url: url.clone(),
-                    source: Box::new(source),
-                })?;
-                let url = folder
-                    .as_ref()
-                    .map_or(url, |folder| format!("file://{}", folder.display()));
-                (url, folder, Some(*config))
-            }
-        };
+        let Address {
+            url,
+            folder,
+            config,
+        } = location.address()?;
 
         let mut opened = self.opened.lock().await;
         let mut disappeared = false;
@@ -359,7 +357,7 @@ impl Engine {
         })
     }
 
-    async fn open_at(
+    pub(super) async fn open_at(
         &self,
         url: &str,
         folder: Option<PathBuf>,
@@ -430,7 +428,7 @@ impl Engine {
             synced: Mutex::new(None),
             notices: std::sync::Mutex::default(),
         };
-        if !read_only && !handle.store.read_only() {
+        if self.settings.sweep && !read_only && !handle.store.read_only() {
             sweep(&handle).await?;
         }
         Ok(handle)

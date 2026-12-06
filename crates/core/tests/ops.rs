@@ -72,6 +72,8 @@ impl World {
             read_only: false,
             index: index(),
             sync_interval: Duration::ZERO,
+            sweep: true,
+            skill_version: None,
         }
     }
 

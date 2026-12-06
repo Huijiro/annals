@@ -8,7 +8,7 @@ use mcp_docs_git::{GitError, Repo, normalize_remote};
 use super::config::{ProjectConfig, StoreConfig, UserConfig};
 use super::{OpsError, Result};
 use crate::document::slugify;
-use crate::store::ProjectId;
+use crate::store::{ProjectId, folder_of};
 
 /// The folder of the In-repo Store, in the main worktree.
 const IN_REPO_DIR: &str = ".mcp-docs";
@@ -48,6 +48,21 @@ pub(super) fn resolve(
             .and_then(|url| normalize_remote(&url))
             .and_then(|remote| ProjectId::new(remote).ok()),
     };
+    let (project, store) = locate(config, &repo, named)?;
+    Ok(Resolution {
+        repo,
+        project,
+        store,
+    })
+}
+
+/// The Project and the Store that holds it, for a repository that names itself `named`, or
+/// not at all.
+pub(super) fn locate(
+    config: &UserConfig,
+    repo: &Repo,
+    named: Option<ProjectId>,
+) -> Result<(ProjectId, Location)> {
     let store_name = named
         .as_ref()
         .and_then(|id| config.projects.get(id.as_str()))
@@ -63,7 +78,7 @@ pub(super) fn resolve(
         None => None,
     };
     let shared = configured.filter(|(_, store)| !is_in_repo_url(&store.url));
-    let (project, store) = match shared {
+    Ok(match shared {
         // Only an In-repo Store may name its Project after a directory: in a shared Store that
         // could silently join two unrelated repositories.
         Some((name, store)) => {
@@ -91,12 +106,45 @@ pub(super) fn resolve(
             };
             (project, location)
         }
-    };
-    Ok(Resolution {
-        repo,
-        project,
-        store,
     })
+}
+
+impl Location {
+    /// The Store's URL with a relative folder resolved, the folder if it is one, and the
+    /// User Config entry it comes from.
+    pub fn address(self) -> Result<Address> {
+        Ok(match self {
+            Location::InRepo { root } => Address {
+                url: format!("file://{}", root.display()),
+                folder: Some(root),
+                config: None,
+            },
+            Location::Configured { config, base } => {
+                let folder =
+                    folder_of(&config.url, base.as_deref()).map_err(|source| OpsError::Open {
+                        url: config.url.clone(),
+                        source: Box::new(source),
+                    })?;
+                let url = folder.as_ref().map_or_else(
+                    || config.url.clone(),
+                    |folder| format!("file://{}", folder.display()),
+                );
+                Address {
+                    url,
+                    folder,
+                    config: Some(*config),
+                }
+            }
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Address {
+    pub url: String,
+    pub folder: Option<PathBuf>,
+    /// None for an In-repo Store.
+    pub config: Option<StoreConfig>,
 }
 
 /// The repository named by the request, else the first of the client's roots that is in one,
@@ -115,7 +163,7 @@ fn find_repo(cwd: &Path, roots: &[PathBuf], repo_path: Option<&str>) -> Result<R
     discover(cwd)
 }
 
-fn discover(path: &Path) -> Result<Repo> {
+pub(super) fn discover(path: &Path) -> Result<Repo> {
     Repo::discover(path).map_err(|error| match error {
         GitError::NotARepository { path } => OpsError::NotARepository { path },
         other => other.into(),
@@ -127,7 +175,7 @@ fn is_in_repo_url(url: &str) -> bool {
         .is_some_and(|path| path.trim_start_matches("./").trim_end_matches('/') == IN_REPO_DIR)
 }
 
-fn directory_name(main: &Path) -> Result<ProjectId> {
+pub(super) fn directory_name(main: &Path) -> Result<ProjectId> {
     let name = main
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

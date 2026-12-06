@@ -12,6 +12,7 @@ use super::queries::name_of;
 use super::staleness::{Judged, stale_paths, tracks_staleness};
 use super::types::{BriefRequest, BriefResponse, Counts, Warning, WarningCode};
 use crate::document::{AdrStatus, DocRef, Kind, slugify};
+use crate::skill;
 use crate::state::{Document, ProjectState};
 
 /// The most Markdown a Brief holds, in bytes.
@@ -31,6 +32,7 @@ struct Section {
 
 impl Engine {
     pub async fn brief(&self, roots: &[PathBuf], request: BriefRequest) -> Result<BriefResponse> {
+        let skill_version = self.settings.skill_version;
         let mut session = self.session(roots, request.repo_path.as_deref()).await?;
         session.catch_up_to_read(false).await?;
         let state = session.handle.project.state().await;
@@ -120,10 +122,13 @@ impl Engine {
             rest: "`search` with stale_only",
         });
 
-        let brief = compose(
-            &header(&session, &state, branch.as_deref(), &live),
-            sections,
-        );
+        let mut top = header(&session, &state, branch.as_deref(), &live);
+        if let Some(version) = skill_version
+            && let Some(note) = skill_note(&session.repo, version).await?
+        {
+            top.push_str(&format!("{}\n", clip(&note)));
+        }
+        let brief = compose(&top, sections);
         Ok(BriefResponse {
             meta: session.meta(state.head()),
             branch,
@@ -136,6 +141,15 @@ impl Engine {
 async fn current_branch(repo: &Repo) -> Result<Option<String>> {
     let repo = repo.clone();
     Ok(tokio::task::spawn_blocking(move || repo.current_branch()).await??)
+}
+
+/// One line when the installed agent skill is older than the one this binary installs.
+async fn skill_note(repo: &Repo, version: u32) -> Result<Option<String>> {
+    let root = repo.root().to_owned();
+    let found = tokio::task::spawn_blocking(move || skill::outdated(&root, version)).await?;
+    Ok(found.map(|(location, installed)| {
+        format!("Skill v{installed} at {location} is older than v{version}: run `mcp-docs setup`")
+    }))
 }
 
 fn header(

@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-pub use object::{MARKER, ObjectBackend};
+pub use object::{MARKER, ObjectBackend, folder_store_id};
 pub use presets::{Preset, PresetInput};
 pub use s3::{Addressing, S3Location, S3Settings, open_s3, s3_objects};
 pub use types::{

@@ -249,6 +249,7 @@ mod tests {
             home: home.to_owned(),
             cloudflare_api: String::new(),
             cache: CacheLocation::Directory(home.join("cache")),
+            cached_only: false,
         };
         let command = ["sh", "-c", script].map(str::to_owned).to_vec();
         let scope = Scope {

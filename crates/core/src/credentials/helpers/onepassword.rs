@@ -146,6 +146,7 @@ mod tests {
             home: PathBuf::new(),
             cloudflare_api: String::new(),
             cache: CacheLocation::Off,
+            cached_only: false,
         };
         assert_eq!(timeout(&host, None), Duration::from_secs(60));
         assert_eq!(timeout(&host, Some("t")), Duration::from_secs(10));

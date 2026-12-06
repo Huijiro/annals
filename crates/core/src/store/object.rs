@@ -171,6 +171,16 @@ impl Objects {
     }
 }
 
+/// The Store ID of the folder Store at `root`, read from its marker without opening the
+/// Store, or `None` when there is none.
+pub fn folder_store_id(root: &std::path::Path) -> Result<Option<StoreId>> {
+    match std::fs::read(root.join(MARKER)) {
+        Ok(bytes) => Ok(Some(parse_marker(&bytes)?.store_id)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(StoreError::Backend(Box::new(error))),
+    }
+}
+
 /// A Store kept in any `object_store` implementation with create-only writes, using the layout
 /// shared by folders and buckets.
 #[derive(Debug)]

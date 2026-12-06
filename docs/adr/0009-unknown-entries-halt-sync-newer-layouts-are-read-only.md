@@ -1,0 +1,3 @@
+# Unknown Change Log entries halt sync, and newer layouts are read-only
+
+Machines running different mcp-docs versions can share a Store. Every Change Log entry carries a format version. A client that meets an entry or operation it doesn't understand stops syncing at that entry and warns "upgrade mcp-docs". It never skips the entry, because the commit rule (ADR 0006) depends on every client replaying the same total order, and a skipped entry would let it accept writes that a newer client rejects. Likewise, a binary that finds a Store layout version newer than it knows falls back to read-only. Layout upgrades happen only through an explicit `mcp-docs store upgrade`.

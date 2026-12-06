@@ -1,6 +1,6 @@
 # S3-compatible provider capability matrix
 
-Research for [issue #2, "S3-compatible provider capability matrix"](https://github.com/Huijiro/mcp-docs/issues/2). Checked 2026-12-05.
+Research for [issue #2, "S3-compatible provider capability matrix"](https://github.com/Huijiro/annals/issues/2). Checked 2026-12-05.
 
 Everything here comes from vendor documentation or source code. **Nothing was tested against a live bucket.** "Unverified" means the sources checked do not settle the question, not that the feature is missing. Cell labels in brackets link to the source (listed under [Sources](#sources)). For an unverified cell, the link is the page that was checked and is silent.
 

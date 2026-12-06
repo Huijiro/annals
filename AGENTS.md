@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-GitHub Issues on `Huijiro/mcp-docs`, with Wayfinder maps as native sub-issues and dependencies. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `Huijiro/annals`, with Wayfinder maps as native sub-issues and dependencies. See `docs/agents/issue-tracker.md`.
 
 ### Domain documentation
 

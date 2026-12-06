@@ -1,6 +1,6 @@
 # Local Index engine for Rust
 
-Research for [Local Index engine for the chosen runtime](https://github.com/Huijiro/mcp-docs/issues/9). Checked 2026-12-05.
+Research for [Local Index engine for the chosen runtime](https://github.com/Huijiro/annals/issues/9). Checked 2026-12-05.
 
 ## Recommendation
 

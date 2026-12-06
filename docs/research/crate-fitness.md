@@ -1,6 +1,6 @@
 # Rust crate fitness: `object_store` and `rmcp`
 
-Research for [issue #12, "Rust crate fitness: object_store and rmcp"](https://github.com/Huijiro/mcp-docs/issues/12). Checked 2026-12-05. Builds on the [S3-compatible provider capability matrix][s3-report].
+Research for [issue #12, "Rust crate fitness: object_store and rmcp"](https://github.com/Huijiro/annals/issues/12). Checked 2026-12-05. Builds on the [S3-compatible provider capability matrix][s3-report].
 
 **Versions checked**
 
@@ -212,7 +212,7 @@ object_store = { version = "0.14.2", features = ["aws"] }  # default feature "fs
 
 All accessed 2026-12-05.
 
-- s3-report: https://github.com/Huijiro/mcp-docs/blob/research/s3-provider-capabilities/docs/research/s3-provider-capabilities.md
+- s3-report: https://github.com/Huijiro/annals/blob/research/s3-provider-capabilities/docs/research/s3-provider-capabilities.md
 
 ### `object_store`
 - os-crates: https://crates.io/crates/object_store/versions
@@ -261,7 +261,7 @@ All accessed 2026-12-05.
 - rmcp-repo: https://github.com/modelcontextprotocol/rust-sdk
 - rmcp-advisories: https://github.com/modelcontextprotocol/rust-sdk/security/advisories
 
-[s3-report]: https://github.com/Huijiro/mcp-docs/blob/research/s3-provider-capabilities/docs/research/s3-provider-capabilities.md
+[s3-report]: https://github.com/Huijiro/annals/blob/research/s3-provider-capabilities/docs/research/s3-provider-capabilities.md
 [os-crates]: https://crates.io/crates/object_store/versions
 [os-put]: https://github.com/apache/arrow-rs-object-store/blob/v0.14.2/src/aws/mod.rs#L253
 [os-precond]: https://github.com/apache/arrow-rs-object-store/blob/v0.14.2/src/aws/precondition.rs#L120

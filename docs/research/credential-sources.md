@@ -1,6 +1,6 @@
 # Credential sources that can supply S3 keys
 
-Research for [issue #13, "Credential sources that can supply S3 keys"](https://github.com/Huijiro/mcp-docs/issues/13). Checked 2026-12-05. The target format is the `credential_process` JSON decided in [issue #6, "Project config, Store addressing and credentials"](https://github.com/Huijiro/mcp-docs/issues/6) [aws-process]:
+Research for [issue #13, "Credential sources that can supply S3 keys"](https://github.com/Huijiro/annals/issues/13). Checked 2026-12-05. The target format is the `credential_process` JSON decided in [issue #6, "Project config, Store addressing and credentials"](https://github.com/Huijiro/annals/issues/6) [aws-process]:
 
 ```json
 { "Version": 1, "AccessKeyId": "…", "SecretAccessKey": "…", "SessionToken": "…", "Expiration": "RFC 3339" }
@@ -118,7 +118,7 @@ $ aws configure export-credentials --profile NAME --format process
 { "Version": 1, "AccessKeyId": "…", "SecretAccessKey": "…", "SessionToken": "…", "Expiration": "…" }
 ```
 
-`process` is the default format and is exactly the target [aws-export]. It runs the CLI's whole credential chain (static keys, SSO, assume-role, nested `credential_process`). `SessionToken` and `Expiration` appear only when present [aws-export-src]; static keys give neither (probe). This also covers the gap that `object_store` 0.14.2 does not read `~/.aws` profiles ([crate fitness research](https://github.com/Huijiro/mcp-docs/blob/research/crate-fitness/docs/research/crate-fitness.md)). AWS's table lists SSO support in the SDK for Rust as "Partial: legacy non-refreshable configuration only" [aws-sso-cfg] (not checked against `aws-config` source), which favours calling the CLI.
+`process` is the default format and is exactly the target [aws-export]. It runs the CLI's whole credential chain (static keys, SSO, assume-role, nested `credential_process`). `SessionToken` and `Expiration` appear only when present [aws-export-src]; static keys give neither (probe). This also covers the gap that `object_store` 0.14.2 does not read `~/.aws` profiles ([crate fitness research](https://github.com/Huijiro/annals/blob/research/crate-fitness/docs/research/crate-fitness.md)). AWS's table lists SSO support in the SDK for Rust as "Partial: legacy non-refreshable configuration only" [aws-sso-cfg] (not checked against `aws-config` source), which favours calling the CLI.
 
 SSO: `aws sso login` opens a browser (or `--use-device-code`) [aws-sso-cli]. With an `sso-session` profile the access token is refreshed automatically until the portal session ends (up to 90 days); the legacy form is a fixed 8 hours [aws-sso-how] [aws-sso-cfg]. After that, only an interactive login helps.
 
@@ -255,7 +255,7 @@ $ infisical export --format=json --projectId ID --env ENV                  # [ {
 
 ## Recommended v1 shortlist
 
-Four built-in helpers. Each expands to something that yields the `credential_process` JSON. Only `aws` is a plain command; the others need a small adapter inside `mcp-docs` (for example a hidden `mcp-docs credentials <helper>` subcommand). Config spelling is a sketch for [issue #14](https://github.com/Huijiro/mcp-docs/issues/14).
+Four built-in helpers. Each expands to something that yields the `credential_process` JSON. Only `aws` is a plain command; the others need a small adapter inside `mcp-docs` (for example a hidden `mcp-docs credentials <helper>` subcommand). Config spelling is a sketch for [issue #14](https://github.com/Huijiro/annals/issues/14).
 
 ### 1. `aws-profile`
 

@@ -17,16 +17,16 @@ Agent notes committed into a repository go stale and clutter the agent's own sea
 
 ## Install
 
-None of these exist until the first release is published.
+Releases are published as prebuilt binaries on [GitHub Releases](https://github.com/Huijiro/annals/releases). None exist until the first release.
 
-| Channel | Command |
+| How | Command |
 |---|---|
-| Shell (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Huijiro/mcp-docs/releases/latest/download/annals-installer.sh \| sh` |
-| PowerShell (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/Huijiro/mcp-docs/releases/latest/download/annals-installer.ps1 \| iex"` |
-| Homebrew | `brew install Huijiro/tap/annals` |
-| npm | `npm install -g annals`, or run it without installing: `npx -y annals serve` |
-| Cargo | `cargo install annals --locked` |
-| Arch Linux (AUR) | `yay -S annals-bin` |
+| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Huijiro/annals/releases/latest/download/annals-installer.sh \| sh` |
+| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/Huijiro/annals/releases/latest/download/annals-installer.ps1 \| iex"` |
+| By hand | Download the archive for your platform from the release, check it against its `.sha256`, and put `annals` on your `PATH` |
+| From source | `cargo install --git https://github.com/Huijiro/annals annals --locked` |
+
+Package managers (Homebrew, npm, crates.io, the AUR) come later: [#41](https://github.com/Huijiro/annals/issues/41).
 
 The binaries are static on Linux (x86_64 and aarch64, musl), and also built for macOS (x86_64 and aarch64) and Windows (x86_64). Check an install with `annals --version`.
 
@@ -66,7 +66,7 @@ With no configuration, a Project's memory is a folder Store at `.annals/` in the
 
 ## Register the MCP server
 
-`annals setup` does this for Claude Code. For any client, the server is the command `annals serve` over stdio (add `--read-only` to leave out every tool that writes). If your client cannot find `annals` on its `PATH`, use `npx -y annals serve` instead, or give the full path.
+`annals setup` does this for Claude Code. For any client, the server is the command `annals serve` over stdio (add `--read-only` to leave out every tool that writes). If your client cannot find `annals` on its `PATH`, give the full path to the binary.
 
 **Claude Code** ([docs](https://code.claude.com/docs/en/mcp)):
 

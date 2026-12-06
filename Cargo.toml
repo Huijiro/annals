@@ -7,8 +7,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Huijiro/mcp-docs"
-homepage = "https://github.com/Huijiro/mcp-docs#readme"
+repository = "https://github.com/Huijiro/annals"
+homepage = "https://github.com/Huijiro/annals#readme"
 keywords = ["mcp", "agents", "adr", "documentation", "s3"]
 categories = ["command-line-utilities", "development-tools"]
 

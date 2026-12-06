@@ -25,8 +25,8 @@ The release is **GitHub Releases only** (2026-12-06). Homebrew, npm, crates.io a
 
 1. **Pre-release gates** (from Follow-ups). Decide for each whether it blocks 0.1.0 or is named as untested in the release notes.
    - Deferred by the owner on 2026-12-06, and named as untested in the release notes: R2 on a real account ([#42](https://github.com/Huijiro/annals/issues/42)) and running the binaries on real macOS and Windows machines ([#43](https://github.com/Huijiro/annals/issues/43)).
-   - Try `setup` hooks with real lefthook, pre-commit and husky.
-   - Read `docs/guide/` once as a stranger would; the pass, gopass, Bitwarden, Doppler and Infisical recipes are marked untested.
+   - Done 2026-12-06: `setup` hooks verified with real husky, lefthook and pre-commit (see Follow-ups).
+   - Done 2026-12-06: the docs were read and followed as a stranger would, and fixed. The pass, gopass, Bitwarden, Doppler and Infisical recipes stay marked untested.
 2. **Merge** `v1-build` into `main`, push, and wait for CI to be green on all five targets.
 3. **Rehearse.** The musl builds use cargo-zigbuild through swapped runners (see the decisions log) and have not run in `release.yml` yet. In a throwaway branch, set the workspace `version` to `0.1.0-rc.1` (and the `version` of the `annals-core` and `annals-git` path dependencies in the root `Cargo.toml`), tag `v0.1.0-rc.1` and push the tag: dist builds all five targets and makes a GitHub *pre*release. Download an archive and run the shell installer once. Then delete the pre-release, the tag and the branch.
 4. **Tag the release** from `main`: `git tag v0.1.0 && git push origin v0.1.0`. The workflow builds the five targets and creates the GitHub release with the archives, checksums and both installer scripts.
@@ -84,7 +84,7 @@ Not part of 0.1.0: package managers ([#41](https://github.com/Huijiro/annals/iss
 - Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports. Said in `docs/guide/history-and-erasure.md`.
 - A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
 - `setup` registers the MCP server for Claude Code only; Codex and Cursor have their own config files (the README shows both). Which skill folders tools other than Claude Code read is still unverified, and Cursor's current MCP docs could not be read (see the decisions log), so its README snippet is unchecked.
-- lefthook, pre-commit and husky installation is tested against their config files, not against the tools themselves.
+- 2026-12-06: `setup` hook installs were run against the real tools, each in a temporary repository with a bare local remote, a folder Store and a Document with a `repo:` link: husky 9.1.7 and 8.0.3, lefthook 2.3.1 (`commands`, and `jobs` with `parallel`, in `.lefthook.yaml`) and pre-commit 4.7.0, plus plain `.git/hooks`, a repository `core.hooksPath` and a shared global one. All worked unchanged: the post-commit Journal Entry, the pre-push warning (exit 0) and block mode, git's input reaching the tool's own hooks, `setup --check` up to date and a second `setup` changing nothing. Not run: Windows, husky in a linked worktree (its `.husky/_` is untracked), Python-less pre-commit installs. Limits are in `docs/guide/hooks.md`.
 - `move` without `--remove-source` leaves a copy that later erasures in the new Store do not reach; remap the Project to the old Store and run `move --to <new> --remove-source` to finish. Moved Projects are still swept in the old Store.
 - Older binaries halt at `moved`, at Create entries with aliases and at imported envelopes. Said in `docs/guide/moving-and-importing.md`; repeat it in the release notes (step 12).
 - `import` does not follow renames when finding a file's author, and does not rewrite `<a href>` HTML links or wiki links.

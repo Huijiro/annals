@@ -15,7 +15,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 7. CLI
 - [x] 8. S3 backend and credentials
 - [ ] 9. Setup, skill and hooks (try on an Oz worktree)
-- [ ] 10. Removal, Erasure and sweep
+- [x] 10. Removal, Erasure and sweep
 - [ ] 11. `move` and `import`
 - [ ] 12. Release
 
@@ -37,6 +37,10 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: The credential cache is keyed by Store ID, which `store add` records as `store_id`, and an entry is also bound to the Store's settings. Environment credentials are never cached. Linux without `$XDG_RUNTIME_DIR` uses `~/.cache/mcp-docs/credentials/` (0700, files 0600).
 - 2026-12-06: Step 8 added `reqwest` (Cloudflare API; already built for `object_store`), `libc` (`setsid`, `killpg`), `keyring` 3.6.3 (macOS and Windows only) and `toml_edit` (editing the User Config without losing comments).
 - 2026-12-06: `minio/minio` images can no longer be pulled, so `scripts/test-minio.sh` runs the ignored MinIO tests against `alpine/minio:RELEASE.2025-10-15T17-29-55Z`.
+- 2026-12-05: Step 10, erasing the current Revision. It is refused while a new Revision can still replace it (a Doc or a proposed ADR, removed ones included: restore first), so Erasure never silently rolls a Document back to text that may hold the same content. It is allowed where nothing can replace it: Journal Entries, the latest too, and the current Revision of an accepted, rejected or deprecated ADR. That ADR then reads as erased, loses its Pins and cannot be re-pinned.
+- 2026-12-05: The Change Log operation is `erased` (`doc`, `rev`, optional `reason`), with the entry format still 1: an older binary halts at the unknown operation, and only there (ADR 0009). Checkpoints mark erased Revisions, so an older binary rejects such a Checkpoint, replays the log and halts too.
+- 2026-12-05: Reading an erased Revision is an answer, not an error: an empty body plus `erased` (entry, who, when, reason), so that an erased frozen ADR still gives its `current_revision`. Running `erase` again adds no entry and deletes again, which finishes an erasure that failed after its commit. Sweep also deletes an erased object that is still there once it is 24 hours old.
+- 2026-12-05: Sweep covers every Project of a Store, found by listing `projects/`. The automatic one runs when a process first opens a Store, at most daily per Store, noted by the modification time of `~/.cache/mcp-docs/sweep/<store-id>`. A Project whose log halts is not swept. Restoring by Slug now means the removed Document that had it, even when a live one has taken it.
 
 ## Follow-ups
 
@@ -46,6 +50,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - `store add` creates the Store marker before probing, so an unsupported provider is left with a `mcp-docs.json`.
 
 - `ScanIndex` (tests only now) matches substrings while SQLite FTS5 matches whole tokens; align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
+- Erasure leaves titles, Slugs, tags and reasons in the Change Log, and reaches no bucket versioning, backups or exports; the user docs (step 12) must say so.
 - The Brief's outdated-skill note belongs to step 9. A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
 
 ## Open questions

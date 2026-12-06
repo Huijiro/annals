@@ -7,8 +7,12 @@ Working memory for coding agents (docs, ADRs, journals) that belongs to a reposi
 ### Storage
 
 **Store**:
-The place a project's memory lives: an S3-compatible bucket and prefix, or a local folder with the same layout. A Store on its own is always complete. With no configuration, a Project's Store is the In-repo Store.
-_Avoid_: backend, bucket (when meaning the abstraction), database
+The place a project's memory lives. A Store on its own is always complete, and it keeps one Store ID for life, fixed when it is created. With no configuration, a Project's Store is the In-repo Store.
+_Avoid_: backend (say Store Backend), bucket (when meaning the abstraction), database
+
+**Store Backend**:
+The mechanism a Store is kept in: an S3-compatible bucket or a local folder in v1, and later a git repo or the hosted Store.
+_Avoid_: driver, provider (that is the S3 vendor), adapter
 
 **In-repo Store**:
 A folder Store at `.mcp-docs/` in a repository's main worktree, shared by all its worktrees and never committed. It holds exactly one Project.

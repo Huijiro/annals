@@ -2,6 +2,7 @@
 //! the Index, and the operations layer shared by the MCP server and the CLI.
 
 pub mod change;
+pub mod credentials;
 pub mod document;
 pub mod index;
 pub mod ops;

@@ -10,7 +10,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 2. `mcp-docs-git`
 - [x] 3. Store trait and folder backend
 - [x] 4. Change Log and Document model
-- [ ] 5. Index
+- [x] 5. Index
 - [ ] 6. Operations layer and MCP server (dogfood on this repo from here)
 - [ ] 7. CLI
 - [ ] 8. S3 backend and credentials
@@ -33,6 +33,8 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 
 - The Journal Current View rewrites the whole Journal on each append (one read per entry). Switch to one file per Journal Entry.
 - A halted Change Log (unknown entry) makes reads fail too. The MCP layer should serve reads as of the halt.
+- When step 6 merges: wire `SqliteIndex::open(path, project)` (async, needs the ProjectId) into the Engine in place of `ScanIndex`. Align `ScanIndex` with SqliteIndex semantics: a status filter excludes non-ADRs, only Journal Entry hits carry `branch`, `limit: 0` is `InvalidQuery`, and text with no words matches nothing.
+- `index rebuild` (step 7) must handle a file that isn't a database: `open` fails with `Corrupt`, so remove or rename the file first.
 
 ## Open questions
 

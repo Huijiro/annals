@@ -60,6 +60,25 @@ impl Fixture {
         Project::open(self.store.clone(), id()).await.unwrap()
     }
 
+    /// The files in a Current View directory, as (name, text), sorted by name.
+    fn views(&self, path: &str) -> Vec<(String, String)> {
+        let root = self._temp.as_ref().expect("a folder Store").path();
+        let entries = match std::fs::read_dir(root.join("projects/demo/current").join(path)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("{error}"),
+        };
+        let mut views: Vec<(String, String)> = entries
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                (entry.file_name().into_string().unwrap(), text)
+            })
+            .collect();
+        views.sort();
+        views
+    }
+
     async fn view(&self, path: &str) -> Option<String> {
         let root = self._temp.as_ref().expect("a folder Store").path();
         match std::fs::read_to_string(root.join("projects/demo/current").join(path)) {
@@ -534,11 +553,25 @@ async fn journals_default_to_the_branch() {
         .unwrap();
     assert_eq!(earlier.references[0].staleness, Staleness::Fresh);
 
-    let view = fixture.view("journal/feat-auth-v2.md").await.unwrap();
-    let started = view.find("Started.").unwrap();
-    let finished = view.find("Actually finished.").unwrap();
-    assert!(started < finished);
-    assert!(view.contains(&format!("Corrects {first}.")), "{view}");
+    // One file per Entry, named so that they list in order.
+    let views = fixture.views("journal/feat-auth-v2");
+    let [started, finished] = views.as_slice() else {
+        panic!("one view per Entry: {views:?}");
+    };
+    assert!(started.0.ends_with(&format!("-{first}.md")), "{started:?}");
+    assert!(started.1.contains("Started."));
+    assert!(finished.0.ends_with(&format!("-{second}.md")));
+    assert!(finished.1.contains(&format!("corrects: {first}")));
+    assert!(finished.1.ends_with("Actually finished.\n"));
+    assert_eq!(fixture.view("journal/feat-auth-v2.md").await, None);
+
+    project
+        .remove(&context, &journal.into(), second, "done")
+        .await
+        .unwrap();
+    assert!(fixture.views("journal/feat-auth-v2").is_empty());
+    project.restore(&context, journal, None).await.unwrap();
+    assert_eq!(fixture.views("journal/feat-auth-v2"), views);
 
     let topic = project
         .append_journal(&detached(), note(Some("journal/release"), "A topic.\n"))
@@ -808,7 +841,21 @@ async fn an_entry_from_a_newer_version_halts_replay() {
                 .await
                 .map(drop),
         );
-        halted(Project::open(store.clone(), id()).await.map(drop));
+        // A fresh handle opens, reads up to the halt, and refuses to write.
+        let fresh = Project::open(store.clone(), id()).await.unwrap();
+        assert_eq!(
+            fresh.sync_readable().await.unwrap().map(|halt| halt.seq),
+            Some(Seq(3))
+        );
+        let read = fresh.read(&named("doc/b"), None, None).await.unwrap();
+        assert_eq!(read.as_of, Seq(2));
+        assert_eq!(fresh.history(&named("doc/a")).await.unwrap().len(), 1);
+        halted(
+            fresh
+                .create(&detached(), new(Kind::Doc, "e", ""))
+                .await
+                .map(drop),
+        );
         assert!(store.entry(&id(), Seq(5)).await.unwrap().is_none());
     }
 }

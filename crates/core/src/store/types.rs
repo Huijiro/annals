@@ -5,6 +5,7 @@ use std::str::FromStr;
 use std::time::SystemTime;
 
 use bytes::Bytes;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -86,7 +87,9 @@ impl fmt::Display for StoreId {
 
 /// A Project id: `/`-separated segments of `[a-z0-9][a-z0-9._-]*`, so that both a slug and a
 /// normalised git remote are valid.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct ProjectId(String);
 
@@ -146,7 +149,9 @@ impl fmt::Display for ProjectId {
 }
 
 /// A Change Log sequence number. Entries are numbered densely from [`Seq::FIRST`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct Seq(pub u64);
 
@@ -181,9 +186,12 @@ impl fmt::Display for Seq {
 macro_rules! ulid_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+            JsonSchema,
+        )]
         #[serde(transparent)]
-        pub struct $name(pub Ulid);
+        pub struct $name(#[schemars(with = "String")] pub Ulid);
 
         impl $name {
             pub fn generate() -> Self {

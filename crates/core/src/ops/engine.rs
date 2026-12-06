@@ -1,0 +1,431 @@
+//! The [`Engine`]: the Stores, Projects and Indexes a process has open, and keeping them
+//! caught up.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
+
+use mcp_docs_git::Repo;
+use tokio::sync::Mutex;
+
+use super::config::UserConfig;
+use super::resolve::{Location, Resolution, resolve};
+use super::types::{Meta, StoreInfo, Warning, WarningCode};
+use super::{OpsError, Result};
+use crate::index::{Index, IndexError};
+use crate::project::{Halt, Project};
+use crate::store::{
+    LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, folder_of,
+    open_store,
+};
+
+/// Reads and searches within this long of the last catch-up use what it found.
+pub const SYNC_INTERVAL: Duration = Duration::from_secs(2);
+const SWEEP_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Makes the Index of one Project in one Store.
+pub type IndexFactory = Arc<
+    dyn Fn(StoreId, &ProjectId) -> std::result::Result<Arc<dyn Index>, IndexError> + Send + Sync,
+>;
+
+pub struct Settings {
+    /// Where requests that name no repository, and have no workspace roots, are about.
+    pub cwd: PathBuf,
+    /// The User Config; read on every request, so edits apply at once.
+    pub config_path: Option<PathBuf>,
+    /// Never write to a Store.
+    pub read_only: bool,
+    pub index: IndexFactory,
+    pub sync_interval: Duration,
+}
+
+impl Settings {
+    pub fn new(cwd: PathBuf, index: IndexFactory) -> Self {
+        Self {
+            cwd,
+            config_path: UserConfig::default_path(),
+            read_only: false,
+            index,
+            sync_interval: SYNC_INTERVAL,
+        }
+    }
+}
+
+/// Everything the operations need that outlives one request.
+pub struct Engine {
+    pub(super) settings: Settings,
+    opened: Mutex<Opened>,
+}
+
+/// Keyed by the Store's URL, with relative folders resolved.
+#[derive(Default)]
+struct Opened {
+    stores: HashMap<String, OpenedStore>,
+    projects: HashMap<(String, ProjectId), Arc<Handle>>,
+}
+
+#[derive(Clone)]
+struct OpenedStore {
+    store: Arc<dyn Store>,
+    folder: Option<PathBuf>,
+}
+
+impl OpenedStore {
+    fn disappeared(&self) -> bool {
+        self.folder
+            .as_ref()
+            .is_some_and(|folder| !folder.join(MARKER).is_file())
+    }
+}
+
+/// One open Project and its Index.
+pub(super) struct Handle {
+    pub project: Project,
+    pub store: Arc<dyn Store>,
+    pub index: Arc<dyn Index>,
+    /// Writes go one at a time, from reading what they change to indexing the commit.
+    pub writes: Mutex<()>,
+    synced: Mutex<Option<Synced>>,
+    /// Reported once, with the next response.
+    notices: std::sync::Mutex<Vec<Warning>>,
+}
+
+#[derive(Clone)]
+struct Synced {
+    at: Instant,
+    halt: Option<Halt>,
+    may_be_behind: bool,
+}
+
+impl Handle {
+    fn notify(&self, warning: Warning) {
+        self.notices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(warning);
+    }
+
+    /// Makes the next request catch up, however recently the last one did.
+    pub async fn forget_sync(&self) {
+        *self.synced.lock().await = None;
+    }
+}
+
+/// How a catch-up went.
+pub(super) struct CaughtUp {
+    /// It was recent enough that nothing was fetched.
+    pub skipped: bool,
+    pub index_error: Option<IndexError>,
+}
+
+/// One request: the checkout it is about and the Project that goes with it.
+pub(super) struct Session {
+    pub repo: Repo,
+    pub handle: Arc<Handle>,
+    store: StoreInfo,
+    sync_interval: Duration,
+    warnings: Vec<Warning>,
+}
+
+impl Session {
+    /// Brings the Project and its Index up to date, unless that was done moments ago and
+    /// `force` is not set. Failing to reach the Store is an error; failing to update the
+    /// Index is left to the caller, since not everything needs it.
+    pub async fn catch_up(&mut self, force: bool) -> Result<CaughtUp> {
+        let handle = self.handle.clone();
+        let mut synced = handle.synced.lock().await;
+        let recent = synced
+            .as_ref()
+            .filter(|last| !force && last.at.elapsed() < self.sync_interval);
+        let (found, caught_up) = match recent {
+            Some(last) => (
+                last.clone(),
+                CaughtUp {
+                    skipped: true,
+                    index_error: None,
+                },
+            ),
+            None => {
+                *synced = None;
+                let halt = handle.project.sync_readable().await?;
+                let state = handle.project.state().await;
+                let (may_be_behind, index_error) =
+                    match handle.index.catch_up(handle.store.as_ref(), &state).await {
+                        Ok(index) => (index.may_be_behind, None),
+                        Err(error) => (true, Some(error)),
+                    };
+                let found = Synced {
+                    at: Instant::now(),
+                    halt,
+                    may_be_behind,
+                };
+                if index_error.is_none() {
+                    *synced = Some(found.clone());
+                }
+                (
+                    found,
+                    CaughtUp {
+                        skipped: false,
+                        index_error,
+                    },
+                )
+            }
+        };
+        if let Some(halt) = found.halt {
+            self.warn(Warning::new(
+                WarningCode::Halted,
+                format!(
+                    "showing the Project as of before Change Log entry {}, which this mcp-docs \
+                     cannot understand ({}). Writes are refused until you upgrade mcp-docs",
+                    halt.seq, halt.reason
+                ),
+            ));
+        }
+        if found.may_be_behind {
+            self.may_be_behind();
+        }
+        Ok(caught_up)
+    }
+
+    pub fn may_be_behind(&mut self) {
+        self.warn(Warning::new(
+            WarningCode::MayBeBehind,
+            "the Index may be behind the Change Log, so results may be missing recent changes. \
+             Retry in a moment",
+        ));
+    }
+
+    pub fn warn(&mut self, warning: Warning) {
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
+    pub fn meta(&self, as_of: Option<Seq>) -> Meta {
+        let mut warnings = std::mem::take(
+            &mut *self
+                .handle
+                .notices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if let Some(warning) = self.handle.project.open_warning() {
+            warnings.push(Warning::new(
+                WarningCode::UnusableCheckpoint,
+                warning.to_string(),
+            ));
+        }
+        if self.handle.store.read_only() && self.handle.store.layout_version() > LAYOUT_VERSION {
+            warnings.push(Warning::new(
+                WarningCode::NewerLayout,
+                "the Store has a newer layout than this mcp-docs knows, so it is read-only. \
+                 Upgrade mcp-docs to write to it",
+            ));
+        }
+        warnings.extend(self.warnings.iter().cloned());
+        Meta {
+            project: self.handle.project.id().clone(),
+            store: self.store.clone(),
+            as_of,
+            warnings,
+        }
+    }
+}
+
+impl Engine {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            opened: Mutex::default(),
+        }
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.settings.read_only
+    }
+
+    /// Resolves the request's repository and Project, opening them if this is the first time.
+    /// `roots` are the client's workspace roots.
+    pub(super) async fn session(
+        &self,
+        roots: &[PathBuf],
+        repo_path: Option<&str>,
+    ) -> Result<Session> {
+        let config_path = self.settings.config_path.clone();
+        let cwd = self.settings.cwd.clone();
+        let roots = roots.to_vec();
+        let repo_path = repo_path.map(str::to_owned);
+        let resolution = tokio::task::spawn_blocking(move || {
+            let config = UserConfig::load(config_path.as_deref())?;
+            resolve(&config, &cwd, &roots, repo_path.as_deref())
+        })
+        .await??;
+        let Resolution {
+            repo,
+            project,
+            store: location,
+        } = resolution;
+        let in_repo = matches!(location, Location::InRepo { .. });
+        let (url, folder) = match location {
+            Location::InRepo { root } => (format!("file://{}", root.display()), Some(root)),
+            Location::Configured { url, base } => {
+                let folder = folder_of(&url, base.as_deref()).map_err(|source| OpsError::Open {
+                    url: url.clone(),
+                    source: Box::new(source),
+                })?;
+                let url = folder
+                    .as_ref()
+                    .map_or(url, |folder| format!("file://{}", folder.display()));
+                (url, folder)
+            }
+        };
+
+        let mut opened = self.opened.lock().await;
+        let mut disappeared = false;
+        if opened
+            .stores
+            .get(&url)
+            .is_some_and(OpenedStore::disappeared)
+        {
+            opened.stores.remove(&url);
+            opened.projects.retain(|(of, _), _| *of != url);
+            disappeared = true;
+        }
+        let store = match opened.stores.get(&url) {
+            Some(found) => found.clone(),
+            None => {
+                let found = self.open_at(&url, folder, in_repo).await?;
+                opened.stores.insert(url.clone(), found.clone());
+                found
+            }
+        };
+        let key = (url.clone(), project);
+        let handle = match opened.projects.get(&key) {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = Arc::new(self.open_project(store.store, key.1.clone()).await?);
+                opened.projects.insert(key, handle.clone());
+                handle
+            }
+        };
+        drop(opened);
+        if disappeared {
+            handle.notify(Warning::new(
+                WarningCode::StoreDisappeared,
+                format!(
+                    "the Store at {url} disappeared while the server was running, and a new, \
+                     empty one has taken its place. `git clean -fdx` deletes an In-repo Store"
+                ),
+            ));
+        }
+        Ok(Session {
+            repo,
+            store: StoreInfo {
+                id: handle.store.id().to_string(),
+                url,
+            },
+            handle,
+            sync_interval: self.settings.sync_interval,
+            warnings: Vec::new(),
+        })
+    }
+
+    async fn open_at(
+        &self,
+        url: &str,
+        folder: Option<PathBuf>,
+        in_repo: bool,
+    ) -> Result<OpenedStore> {
+        let read_only = self.settings.read_only;
+        let failed = |source| OpsError::Open {
+            url: url.to_owned(),
+            source: Box::new(source),
+        };
+        let store: Arc<dyn Store> = match &folder {
+            // Opening a folder Store that is not there would create it.
+            Some(folder) if read_only && !folder.join(MARKER).is_file() => {
+                return Err(OpsError::StoreMissing {
+                    url: url.to_owned(),
+                });
+            }
+            Some(folder) => Arc::new(
+                ObjectBackend::open_folder(folder.clone())
+                    .await
+                    .map_err(failed)?,
+            ),
+            None => open_store(url, None).await.map_err(failed)?,
+        };
+        if let Some(folder) = folder.as_deref()
+            && in_repo
+            && !read_only
+        {
+            ignore_itself(folder).map_err(|error| failed(StoreError::Backend(Box::new(error))))?;
+        }
+        Ok(OpenedStore { store, folder })
+    }
+
+    async fn open_project(&self, store: Arc<dyn Store>, id: ProjectId) -> Result<Handle> {
+        let read_only = self.settings.read_only;
+        let project = if read_only {
+            Project::open_read_only(store.clone(), id.clone()).await?
+        } else {
+            Project::open(store.clone(), id.clone()).await?
+        };
+        let index = (self.settings.index)(store.id(), &id)?;
+        let handle = Handle {
+            project,
+            store,
+            index,
+            writes: Mutex::new(()),
+            synced: Mutex::new(None),
+            notices: std::sync::Mutex::default(),
+        };
+        if !read_only && !handle.store.read_only() {
+            sweep(&handle).await?;
+        }
+        Ok(handle)
+    }
+}
+
+/// Cleans up what crashed writers left behind.
+async fn sweep(handle: &Handle) -> Result<()> {
+    // Past a halt there may be entries naming Revisions that would look unreferenced.
+    if handle.project.sync_readable().await?.is_some() {
+        return Ok(());
+    }
+    let state = handle.project.state().await;
+    let referenced: HashSet<_> = state
+        .documents()
+        .flat_map(|document| {
+            document
+                .revisions
+                .iter()
+                .map(|record| (document.id, record.rev))
+        })
+        .collect();
+    if let Err(error) = handle
+        .store
+        .sweep(handle.project.id(), &referenced, SWEEP_GRACE)
+        .await
+    {
+        handle.notify(Warning::new(
+            WarningCode::SweepFailed,
+            format!(
+                "leftovers in the Store were not cleaned up, which is harmless for now: {error}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Keeps an In-repo Store out of the repository without touching the repository's own
+/// `.gitignore`.
+fn ignore_itself(root: &Path) -> io::Result<()> {
+    match std::fs::File::create_new(root.join(".gitignore")) {
+        Ok(mut file) => file.write_all(b"*\n"),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}

@@ -2,6 +2,8 @@
 //! Index implementation and the operations layer so both can be built independently;
 //! outside Index adapters later implement the same trait.
 
+mod scan;
+
 use async_trait::async_trait;
 use jiff::Timestamp;
 
@@ -9,6 +11,8 @@ use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::Pin;
 use crate::state::ProjectState;
 use crate::store::{DocId, RevId, Seq, Store, StoreError};
+
+pub use scan::ScanIndex;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {

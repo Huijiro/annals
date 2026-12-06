@@ -23,22 +23,7 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
         .split_once("://")
         .ok_or_else(|| invalid("expected a URL such as file:///path/to/store"))?;
     let backend = match scheme {
-        "file" => {
-            if rest.is_empty() {
-                return Err(invalid("the folder path is missing"));
-            }
-            let path = folder_path(rest);
-            let root = if path.has_root() {
-                path
-            } else {
-                base_dir
-                    .ok_or_else(|| {
-                        invalid("a relative folder needs a base directory; use file:///absolute")
-                    })?
-                    .join(path)
-            };
-            ObjectBackend::open_folder(root).await?
-        }
+        "file" => ObjectBackend::open_folder(folder_root(url, rest, base_dir)?).await?,
         "memory" => {
             if !rest.is_empty() {
                 return Err(invalid("a memory Store takes no path; use memory://"));
@@ -59,6 +44,33 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
         _ => return Err(invalid("unknown scheme; use file:// or memory://")),
     };
     Ok(Arc::new(backend))
+}
+
+/// The folder a `file://` URL names, or `None` for a URL of another scheme.
+pub fn folder_of(url: &str, base_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    url.strip_prefix("file://")
+        .map(|rest| folder_root(url, rest, base_dir))
+        .transpose()
+}
+
+fn folder_root(url: &str, rest: &str, base_dir: Option<&Path>) -> Result<PathBuf> {
+    let invalid = |reason: &str| StoreError::InvalidUrl {
+        url: url.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if rest.is_empty() {
+        return Err(invalid("the folder path is missing"));
+    }
+    let path = folder_path(rest);
+    if path.has_root() {
+        Ok(path)
+    } else {
+        Ok(base_dir
+            .ok_or_else(|| {
+                invalid("a relative folder needs a base directory; use file:///absolute")
+            })?
+            .join(path))
+    }
 }
 
 fn folder_path(rest: &str) -> PathBuf {

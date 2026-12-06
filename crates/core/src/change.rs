@@ -1,13 +1,14 @@
 //! What a Change Log entry records: the operation and its Revision Envelope (spec §5).
 
 use jiff::Timestamp;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::Pin;
 use crate::store::{DocId, RevId};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Author {
     pub name: String,
@@ -15,10 +16,11 @@ pub struct Author {
 }
 
 /// The facts recorded automatically with each change. None of them are typed by hand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevisionEnvelope {
     pub author: Author,
+    #[schemars(with = "String")]
     pub at: Timestamp,
     /// The normalised git remote.
     pub repo: Option<String>,

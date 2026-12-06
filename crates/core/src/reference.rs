@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use mcp_docs_git::{GitError, Repo};
 use pulldown_cmark::{Event, Options, Parser, Tag};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const SCHEME: &str = "repo:";
@@ -30,7 +31,7 @@ pub struct RepoRef {
 }
 
 impl RepoRef {
-    fn parse(link: &str) -> Option<Result<Self, InvalidReference>> {
+    pub(crate) fn parse(link: &str) -> Option<Result<Self, InvalidReference>> {
         let target = link.strip_prefix(SCHEME)?;
         let invalid = |reason| InvalidReference {
             link: link.to_owned(),
@@ -79,7 +80,7 @@ pub fn repo_references(body: &str) -> Result<Vec<RepoRef>, InvalidReference> {
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PinTarget {
     File,
@@ -87,7 +88,7 @@ pub enum PinTarget {
 }
 
 /// What a Repo Reference was checked against when its Revision was written.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     pub path: String,
@@ -99,7 +100,7 @@ pub struct Pin {
     pub dirty: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Staleness {
     Fresh,

@@ -43,8 +43,11 @@ impl Engine {
         } = self.route(roots, &request).await?;
         if source.same_as(&target) {
             return Err(OpsError::InvalidInput(format!(
-                "Project {project} is already in the Store {:?}. To remove the copy a move left \
-                 behind, map the Project to the old Store again and run the same move with \
+                "Project {project} already resolves to the Store {:?}, because the User Config \
+                 maps it there or names that Store as default_store. Undo that first so the \
+                 Project resolves to where its memory is now (for the In-repo Store, remove \
+                 both), then run the move: it updates the User Config itself. If an earlier move \
+                 left a copy behind, map the Project to the old Store and run the same move with \
                  --remove-source",
                 request.to
             )));

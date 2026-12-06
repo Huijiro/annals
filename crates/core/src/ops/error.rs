@@ -86,8 +86,8 @@ pub enum OpsError {
     #[error("{what} was not found. Search for it, or check the id or Slug")]
     NotFound { what: String },
     #[error(
-        "{document} (id {id}) was removed: {reason}. Pass include_removed to read it, or restore \
-         it first"
+        "{document} (id {id}) was removed: {reason}. Read it with include_removed \
+         (`--include-removed` on the command line), or restore it first"
     )]
     Removed {
         document: String,

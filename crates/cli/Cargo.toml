@@ -34,3 +34,7 @@ toml_edit.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# The terminal's size, to page only what does not fit.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -58,7 +58,7 @@ fn emit<T: Serialize + Markdown>(global: &Global, response: &T, long: bool) -> a
     let mut text = response.content();
     text.truncate(text.trim_end().len());
     text.push('\n');
-    if long && page(&text) {
+    if long && !fits_screen(&text) && page(&text) {
         return Ok(());
     }
     Ok(print(&text)?)
@@ -74,6 +74,39 @@ fn print(text: &str) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         done => done,
     }
+}
+
+/// Whether `text` fits the terminal as it is, so that a pager would only get in the way. An
+/// unknown size counts as not fitting.
+fn fits_screen(text: &str) -> bool {
+    let Some((rows, columns)) = screen_size() else {
+        return false;
+    };
+    let needed: usize = text
+        .lines()
+        .map(|line| line.chars().count().div_ceil(columns).max(1))
+        .sum();
+    // One row stays free for the prompt that follows.
+    needed < rows
+}
+
+#[cfg(unix)]
+fn screen_size() -> Option<(usize, usize)> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ only writes a `winsize` through the pointer, which is valid here.
+    let done = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+    (done == 0 && size.ws_row > 0 && size.ws_col > 0)
+        .then(|| (usize::from(size.ws_row), usize::from(size.ws_col)))
+}
+
+#[cfg(not(unix))]
+fn screen_size() -> Option<(usize, usize)> {
+    None
 }
 
 /// Shows `text` in `$PAGER`, else `less`. False when there is no pager to show it, which

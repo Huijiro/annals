@@ -157,7 +157,9 @@ impl Engine {
         if self.read_only() && !request.dry_run {
             return Err(OpsError::ReadOnly);
         }
-        let (url, store) = self.existing_store(&request).await?;
+        let (url, store) = self
+            .existing_store(request.repo_path, request.store)
+            .await?;
         let failed = |source| OpsError::Open {
             url: url.clone(),
             source: Box::new(source),

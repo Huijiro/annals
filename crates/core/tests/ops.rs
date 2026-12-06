@@ -12,7 +12,8 @@ use annals_core::document::{AdrStatus, slugify};
 use annals_core::index::{Index, ScanIndex};
 use annals_core::ops::{
     BRIEF_LIMIT, Engine, EraseRequest, ExportRequest, IndexFactory, Markdown, Operation, OpsError,
-    ReadResponse, SearchResponse, Settings, SweepRequest, WarningCode, WriteResponse,
+    ReadResponse, SearchResponse, Settings, SweepRequest, UpgradeRequest, UpgradeStatus,
+    WarningCode, WriteResponse,
 };
 use annals_core::reference::Staleness;
 use annals_core::state::Rejection;
@@ -1407,6 +1408,54 @@ async fn a_halted_project_is_not_swept() {
     assert!(swept.projects[0].skipped.is_some());
     assert_eq!(codes(&swept.warnings), [WarningCode::SweepFailed]);
     assert!(unused.exists());
+}
+
+#[tokio::test]
+async fn an_upgrade_reports_the_layout_and_changes_nothing() {
+    let world = World::named("demo");
+    doc(&world.engine(), "A", "x").await;
+    let before = snapshot(&world.store());
+
+    let current = world
+        .read_only()
+        .upgrade_store(UpgradeRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(current.status, UpgradeStatus::Current);
+    assert_eq!(
+        (current.layout_version, current.supported_layout_version),
+        (1, 1)
+    );
+    assert_eq!(snapshot(&world.store()), before);
+
+    let marker = world.store().join("annals.json");
+    let mut found: Value = serde_json::from_str(&fs::read_to_string(&marker).unwrap()).unwrap();
+    found["layout_version"] = json!(2);
+    fs::write(&marker, found.to_string()).unwrap();
+    let newer_before = snapshot(&world.store());
+    let newer = world
+        .engine()
+        .upgrade_store(UpgradeRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(newer.status, UpgradeStatus::NewerLayout);
+    assert_eq!(newer.layout_version, 2);
+    assert_eq!(snapshot(&world.store()), newer_before);
+}
+
+#[tokio::test]
+async fn an_upgrade_never_creates_a_store() {
+    let world = World::named("demo");
+    let missing = world
+        .engine()
+        .upgrade_store(UpgradeRequest::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(missing, OpsError::StoreMissing { .. }),
+        "{missing}"
+    );
+    assert!(!world.store().exists());
 }
 
 fn erasing(document: &str, revision: impl ToString) -> EraseRequest {

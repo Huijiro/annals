@@ -560,6 +560,34 @@ pub struct SweepRequest {
     pub dry_run: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UpgradeRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// A Store named in the User Config, instead of the repository's.
+    pub store: Option<String>,
+}
+
+/// How a Store's layout compares with the one this binary writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeStatus {
+    /// Already the newest layout this binary knows: nothing was changed.
+    Current,
+    /// Newer than this binary knows, so only a newer annals can use it.
+    NewerLayout,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpgradeResponse {
+    pub store: StoreInfo,
+    /// The layout the Store's marker says it has.
+    pub layout_version: u32,
+    /// The newest layout this binary writes.
+    pub supported_layout_version: u32,
+    pub status: UpgradeStatus,
+}
+
 // move, which only the CLI offers
 
 #[derive(Debug, Clone, Default)]

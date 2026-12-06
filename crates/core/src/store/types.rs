@@ -1,0 +1,276 @@
+//! The typed values that cross the [`Store`](super::Store) boundary (ADR 0007).
+
+use std::fmt;
+use std::str::FromStr;
+use std::time::SystemTime;
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
+use uuid::Uuid;
+
+/// The newest Store layout this binary can write.
+pub const LAYOUT_VERSION: u32 = 1;
+
+/// The Change Log entry format this binary writes.
+pub const ENTRY_FORMAT: u32 = 1;
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(
+        "the Store could not complete {context}: {source}. Check that its folder or endpoint is \
+         reachable and writable, then retry"
+    )]
+    Unavailable {
+        context: String,
+        #[source]
+        source: object_store::Error,
+    },
+    #[error("not found in the Store: {0}. Check that the Store's folder or bucket still exists")]
+    NotFound(String),
+    #[error("{provider} cannot be used as a Store, because create-only writes fail: {detail}")]
+    ConditionalWritesUnsupported { provider: String, detail: String },
+    #[error(
+        "the Store has layout version {found}, but this mcp-docs only knows up to {supported}, so \
+         the Store is read-only. Upgrade mcp-docs to write to it"
+    )]
+    NewerLayout { found: u32, supported: u32 },
+    #[error("invalid Store key {key:?}: {reason}")]
+    InvalidKey { key: String, reason: String },
+    #[error("corrupt object {key:?} in the Store: {reason}")]
+    Corrupt { key: String, reason: String },
+    #[error("invalid Store URL {url:?}: {reason}")]
+    InvalidUrl { url: String, reason: String },
+    #[error("unsupported Store: {0}")]
+    Unsupported(String),
+    #[error("Store backend error: {0}")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<object_store::Error> for StoreError {
+    fn from(error: object_store::Error) -> Self {
+        match error {
+            object_store::Error::NotFound { .. } => Self::NotFound(error.to_string()),
+            object_store::Error::InvalidPath { ref source } => Self::InvalidKey {
+                reason: source.to_string(),
+                key: String::new(),
+            },
+            object_store::Error::Generic { .. } => Self::Unavailable {
+                context: "a request".to_owned(),
+                source: error,
+            },
+            _ => Self::Backend(Box::new(error)),
+        }
+    }
+}
+
+/// A Store's identity, fixed when its marker is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StoreId(pub Uuid);
+
+impl fmt::Display for StoreId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A Project id: `/`-separated segments of `[a-z0-9][a-z0-9._-]*`, so that both a slug and a
+/// normalised git remote are valid.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProjectId(String);
+
+impl ProjectId {
+    pub fn new(id: impl Into<String>) -> Result<Self> {
+        let id = id.into();
+        let is_start = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+        let valid = id.split('/').all(|segment| {
+            segment.starts_with(is_start)
+                && segment
+                    .chars()
+                    .all(|c| is_start(c) || matches!(c, '.' | '_' | '-'))
+        });
+        if valid {
+            Ok(Self(id))
+        } else {
+            Err(StoreError::InvalidKey {
+                key: id,
+                reason: "a Project id is one or more '/'-separated segments of lowercase letters, \
+                         digits, '.', '_' and '-', each starting with a letter or digit"
+                    .to_owned(),
+            })
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ProjectId {
+    type Error = StoreError;
+
+    fn try_from(id: String) -> Result<Self> {
+        Self::new(id)
+    }
+}
+
+impl From<ProjectId> for String {
+    fn from(id: ProjectId) -> Self {
+        id.0
+    }
+}
+
+impl FromStr for ProjectId {
+    type Err = StoreError;
+
+    fn from_str(id: &str) -> Result<Self> {
+        Self::new(id)
+    }
+}
+
+impl fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A Change Log sequence number. Entries are numbered densely from [`Seq::FIRST`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Seq(pub u64);
+
+impl Seq {
+    pub const FIRST: Self = Self(1);
+
+    // Wide enough for u64::MAX, so keys sort in numeric order.
+    const KEY_WIDTH: usize = 20;
+
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+
+    pub fn key(self) -> String {
+        format!("{:0width$}", self.0, width = Self::KEY_WIDTH)
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        if key.len() != Self::KEY_WIDTH || !key.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        key.parse().ok().map(Self)
+    }
+}
+
+impl fmt::Display for Seq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+macro_rules! ulid_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Ulid);
+
+        impl $name {
+            pub fn generate() -> Self {
+                Self(Ulid::generate())
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+ulid_id!(
+    /// A Document's id.
+    DocId
+);
+ulid_id!(
+    /// A Revision's id.
+    RevId
+);
+
+/// One Change Log entry. Creating it is the commit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub format: u32,
+    pub seq: Seq,
+    /// Lets a writer recognise its own commit after an ambiguous error. It lives in the body
+    /// because a local folder cannot hold object metadata.
+    pub write_id: Ulid,
+    /// Placeholder until the Change Log gets typed operations and the Revision Envelope.
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendAtomicity {
+    /// Revisions and the entry become visible in one step.
+    SingleStep,
+    /// Revisions are written first; the entry then commits them.
+    TwoStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrentViewSupport {
+    ClientWrites,
+    BackendManaged,
+    None,
+}
+
+/// When a Store passed its check, and against which provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRecord {
+    pub at: SystemTime,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    pub append_atomicity: AppendAtomicity,
+    pub current_view: CurrentViewSupport,
+    /// Whether `entries_since` is better than fetching one entry at a time.
+    pub fast_sync: bool,
+    pub verified: Option<ProbeRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendOutcome {
+    Appended,
+    /// Another writer committed this sequence number. Replay it, re-check the change, and retry
+    /// at the next number or reject.
+    SeqTaken,
+}
+
+/// One change to the Current View. Paths are relative to the Project's `current/` directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CurrentViewChange {
+    Put { path: String, bytes: Bytes },
+    Delete { path: String },
+}
+
+impl CurrentViewChange {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Put { path, .. } | Self::Delete { path } => path,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Unreferenced Revisions that were deleted.
+    pub revisions: Vec<(DocId, RevId)>,
+    /// Leftover staging files that were deleted (local folders only).
+    pub staging_files: usize,
+}

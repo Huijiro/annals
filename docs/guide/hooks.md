@@ -6,7 +6,7 @@ Output is at most 10 lines on stderr, worded so that an agent running `git push`
 
 | Hook | Default | What it does |
 |---|---|---|
-| `pre-push` | Offered by `setup`; `--yes` installs it | Reports Documents whose Repo References point at files changed in the pushed commits and no longer match their Pin. Warning only unless set to `block`. |
+| `pre-push` | Offered by `setup`; `--yes` installs it | Reports Documents whose Repo References (links such as `repo:src/auth.ts`) point at files changed in the pushed commits and no longer match their Pin (the file's content when the Document was written). Fix with `annals repin SLUG` or by revising the Document. Warning only unless set to `block`. |
 | `post-commit` | Opt-in: `setup --hooks post-commit` | Appends a Journal Entry for each commit (short hash, subject, change summary) to the current branch's Journal. A detached HEAD gets none. |
 
 Both use only what is already on this machine. The pre-push hook reads the local Index and git, never the Store, so it needs no credentials and no network. The post-commit hook writes to the Store, using cached credentials only (environment variables still count); with none cached, it says so and skips the Entry. Neither runs the daily sweep.

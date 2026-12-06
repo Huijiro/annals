@@ -1,6 +1,8 @@
 # History, Removal and Erasure
 
-Every change to a Project is one numbered entry in its **Change Log**, which only grows. Each edit makes a new immutable **Revision**; nothing is overwritten. `annals history SLUG` lists a Document's Revisions with who wrote them, when, and from which repo, branch and commit, and `annals read SLUG --revision R` or `--as-of SEQ` shows an earlier state. The Change Log is never compacted.
+Terms in capitals are defined in the [vocabulary](../../CONTEXT.md).
+
+Every change to a Project is one numbered entry in its **Change Log**, which only grows. Each edit makes a new immutable **Revision**; nothing is overwritten. `annals history SLUG` lists a Document's changes with who made them, when, on which branch and the Revision id (`--json` adds the repo and the commit), and `annals read SLUG --revision R` or `--as-of SEQ` shows an earlier state. The Change Log is never compacted.
 
 There are two ways to make a Document go away. They are very different.
 
@@ -12,7 +14,7 @@ Allowed for Docs, `proposed` ADRs and whole Journals. An ADR that has been accep
 
 ## Erasure: permanent, and incomplete by design
 
-`annals erase SLUG --revision R --reason "…"` is for the case where a Revision must really stop existing: a credential pasted into a Journal Entry, say. It:
+`annals erase SLUG --revision R --reason "…"` (R is a Revision id from `annals history SLUG`; for a Journal, the id of one Entry) is for the case where a Revision must really stop existing: a credential pasted into a Journal Entry, say. It:
 
 - deletes that Revision's content from the Store;
 - writes an `erased` entry in the Change Log, with who did it, when, and the reason;

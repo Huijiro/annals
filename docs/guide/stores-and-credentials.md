@@ -1,6 +1,6 @@
 # Stores and credentials
 
-A **Store** is where a Project's memory lives: a local folder or an S3-compatible bucket. Which Store a Project uses is a per-user choice, kept in the **User Config**; the repository itself only names the Project (`.annals.toml`, which holds the Project id and nothing else).
+A **Store** is where a Project's memory lives (terms in capitals are defined in the [vocabulary](../../CONTEXT.md)): a local folder or an S3-compatible bucket. Which Store a Project uses is a per-user choice, kept in the **User Config**; the repository itself only names the Project (`.annals.toml`, which holds the Project id and nothing else).
 
 Credentials are never written in any config file. The User Config says where to get them.
 
@@ -38,7 +38,11 @@ Examples, without a terminal:
 
 ```sh
 # A folder
-annals store add notes --preset folder --path ~/annals-store --default
+annals store add notes --preset folder --path ~/annals-store
+
+# Environment variables for the keys, which you name (here a MinIO)
+annals store add local --preset minio --endpoint http://localhost:9000 --bucket my-bucket \
+  --credentials env --access-key-id-env MY_KEY_ID --secret-access-key-env MY_SECRET
 
 # Cloudflare R2, with the Wrangler login (see below)
 annals store add personal --preset r2 --bucket my-bucket --prefix annals \
@@ -49,7 +53,7 @@ annals store add team --preset aws --bucket my-bucket --region eu-west-1 \
   --credentials aws-profile --profile work
 ```
 
-Adding a Store with `--project` or `--default` does **not** copy a Project's existing memory into it. Use [`annals move --to NAME`](moving-and-importing.md) for that.
+Adding a Store with `--project` or `--default` does **not** copy a Project's existing memory into it, and from then on the Project reads the new, empty Store, so its old memory looks gone and `annals move --to NAME` refuses ("already in the Store"). To keep existing memory, add the Store **without** `--project` and `--default`, then run [`annals move --to NAME`](moving-and-importing.md), which also maps the Project to it. Use `--project` or `--default` for a Project with nothing worth keeping.
 
 ## The User Config
 
@@ -60,7 +64,7 @@ default_store = "personal"
 
 [stores.personal]
 url = "s3://my-bucket/annals"
-store_id = "…"                 # written by `store add`; the Store's own ID
+store_id = "<uuid>"            # written by `store add`; optional
 endpoint = "https://<account>.r2.cloudflarestorage.com"
 region = "auto"
 addressing = "path"            # or "virtual"
@@ -76,6 +80,8 @@ annals = "personal"            # Project id -> Store name
 pre_push = "block"             # optional; see hooks.md
 ```
 
+Prefer `store add` to editing this file: it creates the Store and checks it, and `store check` of a Store that was only written here fails until something has been written to it.
+
 A Project uses, in order: its entry in `[projects]`, then `default_store`, then the In-repo Store. A Store shared by several Projects fails loudly if a repository has no Project id, rather than guessing one.
 
 ## Credential sources
@@ -83,7 +89,9 @@ A Project uses, in order: its entry in `[projects]`, then `default_store`, then 
 `credentials` is one of:
 
 ```toml
-# Environment variables, by name. The names default to AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+# Environment variables, by name. Both names are required, and `session_token` is optional.
+# `store add --credentials env` without `--access-key-id-env` and `--secret-access-key-env` uses
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
 credentials = { env = { access_key_id = "MY_KEY_ID", secret_access_key = "MY_SECRET", session_token = "MY_TOKEN" } }
 
 # An AWS profile; short for the `aws-profile` helper
@@ -96,7 +104,7 @@ credentials = { command = ["pass", "show", "annals/s3"] }
 credentials = { helper = "r2-token", account_id = "…", token = { env = "CLOUDFLARE_API_TOKEN" } }
 ```
 
-A secret pasted where a name belongs is refused, and its text is not repeated in the error.
+A secret pasted where a name belongs is refused, and its text is not repeated in the error. Environment variables must exist in the environment of the program that runs annals: an MCP client may start `annals serve` with fewer variables than your shell has, so prefer a helper or command for agent use.
 
 **Credential command.** The program and its arguments are a list, never a shell string. It must print one JSON object on stdout:
 

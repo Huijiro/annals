@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::Pin;
-use crate::store::{DocId, RevId};
+use crate::store::{DocId, RevId, StoreId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +30,22 @@ pub struct RevisionEnvelope {
     pub pins: Vec<Pin>,
     /// Whether the working tree differed from HEAD.
     pub dirty: bool,
+    /// Set on what `import` wrote. An older binary stops at such an entry, as at any field
+    /// it does not know (ADR 0009), so it is left out everywhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportSource>,
+}
+
+/// The file a Revision was imported from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSource {
+    /// Relative to the repository root.
+    pub path: String,
+    /// The last commit that touched the file; `None` for one git has never committed.
+    pub commit: Option<String>,
+    /// The git blob hash of the file as it was imported.
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +72,9 @@ pub enum Change {
         adr_status: Option<AdrStatus>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supersedes: Option<DocId>,
+        /// Former names the Document arrives with, such as an imported ADR's numbered one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        aliases: Vec<Slug>,
     },
     /// The new body is the `rev` object; the other fields are only present when they change.
     Revise {
@@ -103,12 +122,15 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The Project now lives in another Store. It is the last entry of this log: replay stops
+    /// at it, so nothing can be written after it. An older binary stops here too.
+    Moved { to: StoreId },
 }
 
 impl Change {
-    /// The Document the change is about.
-    pub fn doc(&self) -> DocId {
-        match self {
+    /// The Document the change is about; `moved` is about the whole Project.
+    pub fn doc(&self) -> Option<DocId> {
+        Some(match self {
             Self::Create { doc, .. }
             | Self::Revise { doc, .. }
             | Self::SetAdrStatus { doc, .. }
@@ -117,7 +139,8 @@ impl Change {
             | Self::Restore { doc, .. }
             | Self::Erased { doc, .. } => *doc,
             Self::AppendJournal { journal, .. } => *journal,
-        }
+            Self::Moved { .. } => return None,
+        })
     }
 
     /// The Revision the change commits, if it commits one.
@@ -130,7 +153,8 @@ impl Change {
             Self::SetAdrStatus { .. }
             | Self::Remove { .. }
             | Self::Restore { .. }
-            | Self::Erased { .. } => None,
+            | Self::Erased { .. }
+            | Self::Moved { .. } => None,
         }
     }
 }

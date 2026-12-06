@@ -96,6 +96,16 @@ pub enum OpsError {
     },
     #[error("several removed Documents have had the Slug {document}: {ids}. Name one by its id")]
     Ambiguous { document: String, ids: String },
+    #[error(
+        "importing {path} failed after {done} of {total} file(s) were committed, and nothing \
+         was removed: {source}. Run the same import again; it skips what is committed"
+    )]
+    ImportInterrupted {
+        path: String,
+        done: usize,
+        total: usize,
+        source: Box<OpsError>,
+    },
     #[error(transparent)]
     Rejected(Rejection),
     #[error("{0}. Reads still work, as of the entry before it")]
@@ -140,7 +150,9 @@ impl From<ProjectError> for OpsError {
             | ProjectError::MissingEntry(_)
             | ProjectError::Contended(_)
             | ProjectError::NoIdentity(_)
-            | ProjectError::ErasureIncomplete { .. } => "",
+            | ProjectError::ErasureIncomplete { .. }
+            | ProjectError::Moved { .. }
+            | ProjectError::Move(_) => "",
             ProjectError::Store(
                 StoreError::NewerLayout { .. }
                 | StoreError::Unavailable { .. }

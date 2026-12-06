@@ -8,7 +8,7 @@ use crate::change::{Author, RevisionEnvelope};
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::{Pin, Staleness};
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter};
-use crate::store::{DocId, ProjectId, RevId, Seq};
+use crate::store::{DocId, ProjectId, RemovedContent, RevId, Seq, StoreId};
 
 /// What every response says about where it came from (spec §9).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -53,6 +53,8 @@ pub enum WarningCode {
     MayBeBehind,
     /// The Change Log holds an entry this binary cannot understand.
     Halted,
+    /// The Project has moved to another Store, which the User Config does not name yet.
+    Moved,
     /// The Store's layout is newer than this binary, so it cannot be written.
     NewerLayout,
     UnusableCheckpoint,
@@ -63,6 +65,8 @@ pub enum WarningCode {
     StoreDisappeared,
     /// The Revision to erase had already been erased.
     AlreadyErased,
+    /// A file that `import` was to remove is still there.
+    NotRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -279,6 +283,7 @@ pub enum Operation {
     Remove,
     Restore,
     Erased,
+    Moved,
 }
 
 // log, which only the CLI offers
@@ -555,6 +560,43 @@ pub struct SweepRequest {
     pub dry_run: bool,
 }
 
+// move, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct MoveRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// A Store named in the User Config.
+    pub to: String,
+    /// Delete what the old Store holds of the Project, keeping its Change Log.
+    pub remove_source: bool,
+}
+
+/// A handover that has happened. The User Config still has to say so.
+#[derive(Debug, Clone, Serialize)]
+pub struct MoveResponse {
+    /// `store` is the one the Project moved to.
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub from: StoreInfo,
+    /// What the User Config calls the new Store.
+    pub name: String,
+    /// The `moved` entry that ends the old Store's Change Log.
+    pub moved_entry: Seq,
+    /// Change Log entries the new Store holds, under the same numbers.
+    pub entries: u64,
+    /// Revisions read back from the new Store and found the same.
+    pub revisions: usize,
+    pub checkpoints: usize,
+    /// An earlier run had already handed over.
+    pub resumed: bool,
+    /// What was deleted from the old Store, with `--remove-source`.
+    pub removed: Option<RemovedContent>,
+    /// The old Store's ID and the new one's.
+    #[serde(skip)]
+    pub store_ids: (StoreId, StoreId),
+}
+
 /// What sweeping a Store deleted, or in a dry run would delete.
 #[derive(Debug, Clone, Serialize)]
 pub struct SweepResponse {
@@ -609,4 +651,68 @@ pub struct WriteResponse {
     pub current_revision: RevId,
     /// The Repo References of the current Revision.
     pub references: Vec<ReferenceOutput>,
+}
+
+// import, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// Files and directories of the repository.
+    pub paths: Vec<String>,
+    /// Import everything as this Kind. Without it, ADRs are told apart from Docs.
+    pub kind: Option<Kind>,
+    /// Delete the imported files once everything is committed.
+    pub remove: bool,
+    /// Only say what would be done.
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub dry_run: bool,
+    /// In the order they are written.
+    pub documents: Vec<ImportItem>,
+    pub skipped: Vec<SkippedSource>,
+    /// The files deleted by `--remove`; on a dry run, those it would delete.
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportItem {
+    /// The file, relative to the repository root.
+    pub source: String,
+    pub kind: Kind,
+    /// As kind/slug.
+    pub document: String,
+    pub title: String,
+    /// ADRs only.
+    pub status: Option<AdrStatus>,
+    pub aliases: Vec<Slug>,
+    /// As kind/slug.
+    pub supersedes: Option<String>,
+    /// The links of the body that were rewritten.
+    pub links: Vec<RewrittenLink>,
+    /// What could not be carried over as it stood.
+    pub notes: Vec<String>,
+    /// Null on a dry run, as is `committed`.
+    pub id: Option<DocId>,
+    pub committed: Option<Seq>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RewrittenLink {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedSource {
+    pub source: String,
+    pub reason: String,
+    /// The Document that already holds it, as kind/slug.
+    pub document: Option<String>,
 }

@@ -16,7 +16,7 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - [x] 8. S3 backend and credentials
 - [x] 9. Setup, skill and hooks (try on an Oz worktree)
 - [x] 10. Removal, Erasure and sweep
-- [ ] 11. `move` and `import`
+- [x] 11. `move` and `import`
 - [ ] 12. Release
 
 ## Decisions log
@@ -47,6 +47,11 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - 2026-12-06: pre-push `block` mode is `git config mcp-docs.prePush block`, or `[hooks] pre_push = "block"` in the User Config. Not the Project Config, which holds identity only (ADR 0004). The hook reads a local folder Store's marker only to find its Index.
 - 2026-12-06: Hooks run with cached credentials only (`Host::cached_only`; environment variables still count, since they ask nobody) and without the sweep. Shell hooks get a marked block at the top that hands git's input on. lefthook and pre-commit configs are edited as text and re-parsed with `yaml_serde` before writing. A shared global `core.hooksPath` outside the repository is never written to.
 - 2026-12-06: Step 9 added `yaml_serde` to `mcp-docs-git`, and `serde_json`'s `preserve_order` so that editing `.mcp.json` keeps the user's order.
+- 2026-12-05: Step 11, `move`. The target's log is an exact prefix of the source's (checked entry by entry, never overwritten), and `moved` takes the next number under create-only, so a concurrent writer either lands before it (the tail is copied again and the handover retried) or loses and halts. Order: copy and verify, handover, `--remove-source`, Index, User Config last; any interruption is finished by running the same command, and after the handover a re-run only verifies, so a later erasure in the new Store is never undone. Erased Revisions are never copied. Verification compares bytes, not hashes. A Project cannot move back into a Store it left.
+- 2026-12-05: `--remove-source` keeps the source's Store marker and its whole Change Log (`moved` included) and deletes everything else of the Project: Revisions, orphans, Checkpoints, Current View, staging files. Stale clients read history, but bodies and search answer with the moved message. New Store trait method `remove_content`; it only deletes keys of the exact shape of those objects, so a Project id nested in another's folder is untouched.
+- 2026-12-05: The Change Log gained `moved` (a halting unknown op for older binaries), `aliases` on Create and `imported` in the envelope (`path`, `commit`, `hash`; the issue's `imported: true` carries these). ENTRY_FORMAT stays 1 (ADR 0009); the first two only break older binaries at entries that use them.
+- 2026-12-05: Step 11, `import`. `--kind journal` is supported too (issue #20: a file only becomes a Journal when asked). An ADR's own date overrides the commit time in the envelope (the issue says git history is "the only record available"; a stated date is a better one). ADRs with no status import as proposed with a note, because accepted would freeze them; this repo's own ADRs are such. Source frontmatter is consumed only for what the Document says (title, tags, slug, a status that is exactly one of ours, a day); anything else stays in the body as a `~~~yaml` block, so nothing is lost. The ADR's body keeps its Status and Date lines.
+- 2026-12-05: Import is incremental, not transactional: documents are committed one by one in dependency order, an error reports how many were committed and removes nothing, and running it again continues (committed files are skipped by path and hash, and supersede links to them are recorded). `--dry-run` never opens a missing Store (its Store ID is empty then).
 
 ## Follow-ups
 
@@ -58,6 +63,9 @@ Temporary, per AGENTS.md. It moves into mcp-docs itself once the binary can hold
 - A vanished Store is detected only within one running process; persist "Stores seen" for ADR 0004's startup warning.
 - `setup` registers the MCP server for Claude Code only; Codex and Cursor have their own config files. Which skill folders tools other than Claude Code read is still unverified.
 - lefthook, pre-commit and husky installation is tested against their config files, not against the tools themselves.
+- `move` without `--remove-source` leaves a copy that later erasures in the new Store do not reach; remap the Project to the old Store and run `move --to <new> --remove-source` to finish. Moved Projects are still swept in the old Store.
+- Older binaries halt at `moved`, at Create entries with aliases and at imported envelopes; the release notes (step 12) should say that sharing a Store with older clients means not using `move` or `import`.
+- `import` does not follow renames when finding a file's author, and does not rewrite `<a href>` HTML links or wiki links.
 
 ## Open questions
 

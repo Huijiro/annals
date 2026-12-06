@@ -20,8 +20,8 @@ pub use presets::{Preset, PresetInput};
 pub use s3::{Addressing, S3Location, S3Settings, open_s3, s3_objects};
 pub use types::{
     AppendAtomicity, AppendOutcome, CHECKPOINTS_KEPT, Capabilities, CurrentViewChange,
-    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result,
-    RevId, Seq, StoreError, StoreId, SweepReport,
+    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId,
+    RemovedContent, Result, RevId, Seq, StoreError, StoreId, SweepReport,
 };
 pub use url::{folder_of, open_store};
 
@@ -102,6 +102,11 @@ pub trait Store: Debug + Send + Sync {
     /// Destroys the content of one Revision, and any staged copy of it. Succeeds when it is
     /// already gone. The caller must have committed the `erased` entry first (ADR 0008).
     async fn erase_revision(&self, project: &ProjectId, doc: DocId, rev: RevId) -> Result<()>;
+
+    /// Deletes everything a Project has except its Change Log: Revisions, Checkpoints, the
+    /// Current View and staging files. Only for a Project whose log ends in `moved`, which is
+    /// what keeps those who still come here told where it went.
+    async fn remove_content(&self, project: &ProjectId) -> Result<RemovedContent>;
 
     /// The Projects that have anything in the Store, in order.
     async fn projects(&self) -> Result<Vec<ProjectId>>;

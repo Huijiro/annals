@@ -3,7 +3,9 @@ mod credentials_cmd;
 mod editor;
 mod export;
 mod hook;
+mod import_cmd;
 mod index;
+mod move_cmd;
 mod output;
 mod read;
 mod serve;
@@ -51,6 +53,10 @@ enum Command {
     /// Run a git hook, as the installed hooks do
     #[command(hide = true)]
     Hook(hook::Args),
+    /// Import the repository's Markdown files as Documents
+    Import(import_cmd::Args),
+    /// Move the Project to another Store
+    Move(move_cmd::Args),
     /// Print credentials as AWS `credential_process` JSON
     #[command(hide = true)]
     Credentials {
@@ -71,6 +77,8 @@ async fn main() -> ExitCode {
         Command::Store { command } => store_cmd::run(&global, command).await,
         Command::Setup(args) => setup::run(&global, args).await,
         Command::Hook(args) => hook::run(&global, args).await,
+        Command::Import(args) => import_cmd::run(&global, args).await,
+        Command::Move(args) => move_cmd::run(&global, args).await,
         Command::Credentials { command } => credentials_cmd::run(*command).await,
     };
     match done {

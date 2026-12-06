@@ -10,7 +10,7 @@ use crate::change::Change;
 use crate::document::{AdrStatus, DocRef, Kind, Slug};
 use crate::reference::Pin;
 use crate::revision::DocumentFrontmatter;
-use crate::store::{DocId, ENTRY_FORMAT, Entry, RevId, Seq};
+use crate::store::{DocId, ENTRY_FORMAT, Entry, RevId, Seq, StoreId};
 
 /// Why a change does not hold against the current state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,6 +83,8 @@ pub enum ReplayError {
          {ENTRY_FORMAT}. Upgrade mcp-docs"
     )]
     NewerFormat { seq: Seq, found: u32 },
+    #[error("Change Log entry {seq} moved the Project to Store {to}")]
+    Moved { seq: Seq, to: StoreId },
     #[error(
         "cannot replay Change Log entry {found} after {}: entries are numbered densely",
         head_text(*head)
@@ -292,6 +294,7 @@ impl ProjectState {
                 tags,
                 adr_status,
                 supersedes,
+                aliases,
                 rev: _,
             } => {
                 if *kind == Kind::Journal {
@@ -310,6 +313,14 @@ impl ProjectState {
                 check_text("title", title)?;
                 check_tags(tags)?;
                 self.free_slug(*kind, slug, *doc)?;
+                for (index, alias) in aliases.iter().enumerate() {
+                    if alias == slug || aliases[..index].contains(alias) {
+                        return Err(Rejection::Invalid(format!(
+                            "the alias {alias} is given twice, or is the Slug. Give each once"
+                        )));
+                    }
+                    self.free_slug(*kind, alias, *doc)?;
+                }
                 if let Some(older) = supersedes {
                     let older = self.live(*older)?;
                     if older.kind != Kind::Adr {
@@ -455,6 +466,8 @@ impl ProjectState {
                     .as_deref()
                     .map_or(Ok(()), |reason| check_text("reason", reason))
             }
+            // Whether the other Store holds everything is for the move to establish.
+            Change::Moved { .. } => Ok(()),
         }
     }
 
@@ -474,6 +487,10 @@ impl ProjectState {
                 found: seq,
             });
         }
+        // Not replayed: the state stays as of the entry before, like any other halt.
+        if let Change::Moved { to } = entry.change {
+            return Err(ReplayError::Moved { seq, to });
+        }
         let invalid = |rejection| ReplayError::Invalid { seq, rejection };
         self.validate(&entry.change).map_err(invalid)?;
         let pins = &entry.envelope.pins;
@@ -487,6 +504,7 @@ impl ProjectState {
                 tags,
                 adr_status,
                 supersedes,
+                aliases,
             } => {
                 let adr_status =
                     (*kind == Kind::Adr).then(|| adr_status.unwrap_or(AdrStatus::Proposed));
@@ -494,7 +512,7 @@ impl ProjectState {
                     id: *doc,
                     kind: *kind,
                     slug: slug.clone(),
-                    aliases: BTreeSet::new(),
+                    aliases: aliases.iter().cloned().collect(),
                     title: title.clone(),
                     tags: tags.clone(),
                     adr_status,
@@ -587,8 +605,13 @@ impl ProjectState {
                     document.pins.clear();
                 }
             }),
+            Change::Moved { to } => return Err(ReplayError::Moved { seq, to: *to }),
         }
-        if let Some(document) = self.documents.get_mut(&entry.change.doc()) {
+        if let Some(document) = entry
+            .change
+            .doc()
+            .and_then(|doc| self.documents.get_mut(&doc))
+        {
             document.entries.push(seq);
         }
         self.head = Some(seq);
@@ -640,8 +663,9 @@ impl ProjectState {
 
     fn insert(&mut self, document: Document) {
         let id = document.id;
-        self.slugs
-            .insert((document.kind, document.slug.clone()), id);
+        for slug in document.slugs() {
+            self.slugs.insert((document.kind, slug.clone()), id);
+        }
         self.documents.insert(id, document);
     }
 

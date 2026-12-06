@@ -430,12 +430,15 @@ impl Engine {
             .await?
             .into_iter()
             .map(|entry| {
-                let id = entry.change.doc();
-                let document = state.document(id).ok_or_else(|| OpsError::NotFound {
-                    what: format!("Document {id}"),
-                })?;
+                let document = entry
+                    .change
+                    .doc()
+                    .and_then(|id| state.document(id))
+                    .ok_or_else(|| OpsError::NotFound {
+                        what: format!("the Document of Change Log entry {}", entry.seq),
+                    })?;
                 Ok(LogItem {
-                    id,
+                    id: document.id,
                     document: name_of(document),
                     change: history_item(entry, document),
                 })
@@ -776,6 +779,7 @@ fn describe(change: &Change) -> (Operation, Option<String>) {
             slug.as_ref().map(|slug| format!("as {slug}")),
         ),
         Change::Erased { reason, .. } => (Operation::Erased, reason.clone()),
+        Change::Moved { to } => (Operation::Moved, Some(format!("to Store {to}"))),
     }
 }
 

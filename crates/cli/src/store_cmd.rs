@@ -728,6 +728,24 @@ fn write_config(
     projects: &[ProjectId],
     make_default: bool,
 ) -> anyhow::Result<()> {
+    rewrite_config(path, |text| {
+        edit_config(text, name, config, projects, make_default)
+    })
+}
+
+/// Maps a Project to a Store of the User Config, keeping the rest of the file.
+pub fn map_project(path: &Path, project: &ProjectId, store: &str) -> anyhow::Result<()> {
+    rewrite_config(path, |text| {
+        let mut document = parse(text)?;
+        table(&mut document, "projects")?.insert(project.as_str(), value(store));
+        Ok(document.to_string())
+    })
+}
+
+fn rewrite_config(
+    path: &Path,
+    edit: impl FnOnce(&str) -> anyhow::Result<String>,
+) -> anyhow::Result<()> {
     // Writing through a symlink, as dotfile managers make, instead of replacing it.
     let path = match std::fs::canonicalize(path) {
         Ok(real) => real,
@@ -739,7 +757,7 @@ fn write_config(
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error).context(format!("cannot read {}", path.display())),
     };
-    let edited = edit_config(&text, name, config, projects, make_default)?;
+    let edited = edit(&text)?;
     let directory = path.parent().context("the User Config has no directory")?;
     std::fs::create_dir_all(directory)?;
     let staging = path.with_extension("toml.new");
@@ -759,10 +777,7 @@ fn edit_config(
     projects: &[ProjectId],
     make_default: bool,
 ) -> anyhow::Result<String> {
-    // The parse error would quote the file.
-    let mut document: DocumentMut = text
-        .parse()
-        .map_err(|_| anyhow!("the User Config is not valid TOML. Fix it and retry"))?;
+    let mut document = parse(text)?;
     if make_default {
         document["default_store"] = value(name);
     }
@@ -792,6 +807,12 @@ fn edit_config(
         }
     }
     Ok(document.to_string())
+}
+
+fn parse(text: &str) -> anyhow::Result<DocumentMut> {
+    // The parse error would quote the file.
+    text.parse()
+        .map_err(|_| anyhow!("the User Config is not valid TOML. Fix it and retry"))
 }
 
 fn table<'a>(

@@ -40,8 +40,17 @@ async fn current(project: &Project, target: &DocRef) -> Result<ProjectState> {
     Ok(state)
 }
 
+pub(super) fn commit_warning_code(warning: &CommitWarning) -> WarningCode {
+    match warning {
+        CommitWarning::Checkpoint(_) => WarningCode::CheckpointNotWritten,
+        CommitWarning::CurrentView(_) => WarningCode::CurrentViewNotUpdated,
+        CommitWarning::UnusableCheckpoint { .. } => WarningCode::UnusableCheckpoint,
+        CommitWarning::AlreadyErased(_) => WarningCode::AlreadyErased,
+    }
+}
+
 impl Engine {
-    async fn writer(
+    pub(super) async fn writer(
         &self,
         roots: &[PathBuf],
         repo_path: Option<&str>,
@@ -72,13 +81,10 @@ impl Engine {
             }
         };
         for warning in &committed.warnings {
-            let code = match warning {
-                CommitWarning::Checkpoint(_) => WarningCode::CheckpointNotWritten,
-                CommitWarning::CurrentView(_) => WarningCode::CurrentViewNotUpdated,
-                CommitWarning::UnusableCheckpoint { .. } => WarningCode::UnusableCheckpoint,
-                CommitWarning::AlreadyErased(_) => WarningCode::AlreadyErased,
-            };
-            session.warn(Warning::new(code, warning.to_string()));
+            session.warn(Warning::new(
+                commit_warning_code(warning),
+                warning.to_string(),
+            ));
         }
         let index_failure = match session.catch_up(true).await {
             Ok(caught_up) => caught_up.index_error.map(|error| error.to_string()),
@@ -91,10 +97,14 @@ impl Engine {
             ));
         }
         let state = session.handle.project.state().await;
-        let doc = committed.entry.change.doc();
-        let document = state.document(doc).ok_or_else(|| OpsError::NotFound {
-            what: format!("Document {doc}"),
-        })?;
+        let document = committed
+            .entry
+            .change
+            .doc()
+            .and_then(|doc| state.document(doc))
+            .ok_or_else(|| OpsError::NotFound {
+                what: format!("the Document of Change Log entry {}", committed.entry.seq),
+            })?;
         let name = name_of(document);
         let references = match Judged::new(&session.repo, &document.pins).await {
             Ok(judged) => judged.references(&document.pins),

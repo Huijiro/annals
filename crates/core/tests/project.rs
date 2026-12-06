@@ -20,8 +20,8 @@ use mcp_docs_core::reference::Staleness;
 use mcp_docs_core::state::{ProjectState, Rejection};
 use mcp_docs_core::store::{
     AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, Entry,
-    ObjectBackend, ProjectId, Result, RevId, Seq, Store, StoreError, StoreId, SweepReport,
-    open_store,
+    ObjectBackend, ProjectId, RemovedContent, Result, RevId, Seq, Store, StoreError, StoreId,
+    SweepReport, open_store,
 };
 use object_store::ObjectStoreExt;
 use object_store::memory::InMemory;
@@ -203,6 +203,10 @@ impl Store for Rigged {
         self.inner.erase_revision(project, doc, rev).await
     }
 
+    async fn remove_content(&self, project: &ProjectId) -> Result<RemovedContent> {
+        self.inner.remove_content(project).await
+    }
+
     async fn projects(&self) -> Result<Vec<ProjectId>> {
         self.inner.projects().await
     }
@@ -263,7 +267,7 @@ fn note(journal: Option<&str>, body: &str) -> NewEntry {
 fn ids(committed: &Committed) -> (DocId, RevId) {
     assert!(committed.warnings.is_empty(), "{:?}", committed.warnings);
     (
-        committed.entry.change.doc(),
+        committed.entry.change.doc().unwrap(),
         committed.entry.change.revision().unwrap(),
     )
 }
@@ -686,7 +690,7 @@ async fn concurrent_appends(fixture: Fixture) {
     for task in tasks {
         let committed = task.await.unwrap().unwrap();
         seqs.push(committed.entry.seq.0);
-        journals.insert(committed.entry.change.doc());
+        journals.insert(committed.entry.change.doc().unwrap());
     }
     seqs.sort_unstable();
     assert_eq!(seqs, (1..=20).collect::<Vec<_>>());

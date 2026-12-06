@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use super::staleness::stale_paths;
 use super::types::{
-    BriefResponse, HistoryItem, HistoryResponse, LogResponse, Meta, Operation, ReadResponse,
-    SearchResponse, StalenessCounts, WriteResponse,
+    BriefResponse, HistoryItem, HistoryResponse, ImportResponse, LogResponse, Meta, MoveResponse,
+    Operation, ReadResponse, SearchResponse, StalenessCounts, WriteResponse,
 };
 
 pub trait Markdown {
@@ -68,6 +68,7 @@ fn change(item: &HistoryItem, document: Option<&str>) -> String {
         Operation::Remove => "remove",
         Operation::Restore => "restore",
         Operation::Erased => "erased",
+        Operation::Moved => "moved",
     };
     let mut text = format!("entry {} · {operation}", item.seq);
     if let Some(document) = document {
@@ -80,6 +81,9 @@ fn change(item: &HistoryItem, document: Option<&str>) -> String {
     );
     if let Some(branch) = &item.envelope.branch {
         let _ = write!(text, " on {branch}");
+    }
+    if let Some(imported) = &item.envelope.imported {
+        let _ = write!(text, " · imported from {}", imported.path);
     }
     if let Some(revision) = item.revision {
         let _ = write!(text, " · revision {revision}");
@@ -254,6 +258,116 @@ impl Markdown for WriteResponse {
             let _ = write!(text, "\nErased Revision {erased}: its content is destroyed");
         }
         let _ = writeln!(text, "\nCurrent Revision: {}", self.current_revision);
+        text
+    }
+}
+
+impl Markdown for ImportResponse {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
+        let mut text = format!(
+            "{}\n\n{} {} file(s){}\n",
+            header(&self.meta),
+            if self.dry_run {
+                "Would import"
+            } else {
+                "Imported"
+            },
+            self.documents.len(),
+            if self.dry_run {
+                ". Nothing was written"
+            } else {
+                ""
+            }
+        );
+        // Writing to a String cannot fail.
+        for item in &self.documents {
+            let _ = write!(
+                text,
+                "\n- {} → {} \"{}\"",
+                item.source, item.document, item.title
+            );
+            if let Some(status) = item.status {
+                let _ = write!(text, " [{status}]");
+            }
+            for alias in &item.aliases {
+                let _ = write!(text, " · alias {alias}");
+            }
+            if let Some(older) = &item.supersedes {
+                let _ = write!(text, " · supersedes {older}");
+            }
+            for link in &item.links {
+                let _ = write!(text, "\n  - link {} → {}", link.from, link.to);
+            }
+            for note in &item.notes {
+                let _ = write!(text, "\n  - note: {note}");
+            }
+        }
+        if !self.skipped.is_empty() {
+            text.push_str("\n\nSkipped:\n");
+            for skipped in &self.skipped {
+                let _ = write!(text, "\n- {}: {}", skipped.source, skipped.reason);
+            }
+        }
+        if !self.removed.is_empty() {
+            let _ = write!(
+                text,
+                "\n\n{}: {}",
+                if self.dry_run {
+                    "Would remove"
+                } else {
+                    "Removed, for you to commit"
+                },
+                self.removed.join(", ")
+            );
+        }
+        text.push('\n');
+        text
+    }
+}
+
+impl Markdown for MoveResponse {
+    fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    fn content(&self) -> String {
+        let mut text = format!(
+            "{}\n\nMoved from {} to the Store {:?} at {}\n",
+            header(&self.meta),
+            self.from.url,
+            self.name,
+            self.meta.store.url
+        );
+        let _ = writeln!(
+            text,
+            "{}Verified {} Change Log entries, {} Revision(s) and {} Checkpoint(s). The old \
+             Change Log ends with `moved` in entry {}",
+            if self.resumed {
+                "An earlier run had already handed over. "
+            } else {
+                ""
+            },
+            self.entries,
+            self.revisions,
+            self.checkpoints,
+            self.moved_entry
+        );
+        match &self.removed {
+            Some(removed) => {
+                let _ = writeln!(
+                    text,
+                    "Removed from the old Store: {} Revision(s), {} Checkpoint(s) and {} Current \
+                     View file(s). Its Change Log stays, to tell other machines where the \
+                     Project went",
+                    removed.revisions, removed.checkpoints, removed.views
+                );
+            }
+            None => text.push_str("The old Store keeps its copy; --remove-source deletes it\n"),
+        }
         text
     }
 }

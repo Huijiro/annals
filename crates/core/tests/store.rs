@@ -10,6 +10,8 @@ use futures::stream::BoxStream;
 use jiff::Timestamp;
 use mcp_docs_core::change::{Author, Change, RevisionEnvelope};
 use mcp_docs_core::credentials::{CredentialsConfig, EnvCredentials, Host, StoreCredentials};
+use mcp_docs_core::document::{DocRef, Kind, Slug};
+use mcp_docs_core::project::{NewDocument, NewEntry, Project, ProjectError, WriteContext};
 use mcp_docs_core::store::{
     Addressing, AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION,
     ObjectBackend, ProjectId, RevId, S3Location, S3Settings, Seq, Store, StoreError, open_s3,
@@ -169,6 +171,7 @@ fn entry(seq: u64) -> Entry {
             base_revision: None,
             pins: Vec::new(),
             dirty: false,
+            imported: None,
         },
     }
 }
@@ -696,6 +699,93 @@ async fn minio_refuses_wrong_credentials_and_read_only_opens_write_nothing() {
         .await
         .unwrap_err();
     assert!(matches!(error, StoreError::Credentials(_)), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs MinIO: run scripts/test-minio.sh"]
+async fn minio_takes_a_project_moved_from_a_folder() {
+    let (folder, minio) = (Fixture::folder(), Fixture::minio());
+    let source: Arc<dyn Store> = Arc::new(folder.open().await);
+    let target: Arc<dyn Store> = Arc::new(minio.open().await);
+    let open = |store: Arc<dyn Store>| async move {
+        Project::open(store, project())
+            .await
+            .unwrap()
+            .with_checkpoint_interval(std::num::NonZeroU64::MIN)
+    };
+    let writer = WriteContext {
+        author: entry(1).envelope.author,
+        repo: None,
+    };
+    let old = open(source.clone()).await;
+    old.create(
+        &writer,
+        NewDocument {
+            kind: Kind::Doc,
+            slug: Slug::new("moved").unwrap(),
+            title: "Moved".to_owned(),
+            tags: Vec::new(),
+            body: "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE".to_owned(),
+            adr_status: None,
+            supersedes: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut secret = None;
+    for body in ["secret", "kept"] {
+        let committed = old
+            .append_journal(
+                &writer,
+                NewEntry {
+                    journal: Some("journal/main".parse().unwrap()),
+                    body: body.to_owned(),
+                    ..NewEntry::default()
+                },
+            )
+            .await
+            .unwrap();
+        secret.get_or_insert((
+            committed.entry.change.doc().unwrap(),
+            committed.entry.change.revision().unwrap(),
+        ));
+    }
+    let (journal, secret) = secret.unwrap();
+    old.erase(&writer, &DocRef::Id(journal), secret, None)
+        .await
+        .unwrap();
+
+    let new = open(target.clone()).await;
+    let handover = old.move_to(&writer, &new).await.unwrap();
+    assert_eq!((handover.entries, handover.revisions), (4, 2));
+    assert_eq!(
+        target.entries_since(&project(), None, 10).await.unwrap(),
+        source.entries_since(&project(), None, 4).await.unwrap()
+    );
+    assert!(
+        target
+            .revision(&project(), journal, secret)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let view = format!("projects/{}/current/doc/moved.md", project());
+    assert_eq!(minio.read(&view).await, folder.read(&view).await);
+
+    assert!(old.move_to(&writer, &new).await.unwrap().resumed);
+    let removed = old.remove_moved_content().await.unwrap();
+    assert_eq!(removed.revisions, 2);
+    assert!(folder.read(&view).await.is_none());
+    assert!(matches!(old.sync().await, Err(ProjectError::Moved { .. })));
+
+    // And the same in reverse, removing from the bucket.
+    let back: Arc<dyn Store> = Arc::new(Fixture::folder().open().await);
+    let third = open(back).await;
+    new.move_to(&writer, &third).await.unwrap();
+    assert_eq!(new.remove_moved_content().await.unwrap().revisions, 2);
+    assert!(minio.read(&view).await.is_none());
+    let read = third.read(&"doc/moved".parse().unwrap(), None, None).await;
+    assert_eq!(read.unwrap().body, "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE");
 }
 
 #[tokio::test]

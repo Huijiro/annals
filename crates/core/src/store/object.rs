@@ -20,8 +20,8 @@ use uuid::Uuid;
 use super::Store;
 use super::types::{
     AppendAtomicity, AppendOutcome, CHECKPOINTS_KEPT, Capabilities, CurrentViewChange,
-    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result,
-    RevId, Seq, StoreError, StoreId, SweepReport,
+    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId,
+    RemovedContent, Result, RevId, Seq, StoreError, StoreId, SweepReport,
 };
 
 /// The file at a Store's root that holds its Store ID and layout version.
@@ -234,6 +234,20 @@ impl ObjectBackend {
         Ok(Self { objects, marker })
     }
 
+    async fn delete_matching(
+        &self,
+        prefix: &Key,
+        matches: impl Fn(&Key) -> bool + Send,
+    ) -> Result<usize> {
+        let listed: Vec<_> = self.objects.store.list(Some(prefix)).try_collect().await?;
+        let mut deleted = 0;
+        for meta in listed.iter().filter(|meta| matches(&meta.location)) {
+            self.objects.delete(&meta.location).await?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     fn writable(&self) -> Result<()> {
         if self.read_only() {
             return Err(StoreError::NewerLayout {
@@ -409,6 +423,41 @@ impl Store for ObjectBackend {
         Ok(())
     }
 
+    async fn remove_content(&self, project: &ProjectId) -> Result<RemovedContent> {
+        self.writable()?;
+        let mut removed = RemovedContent::default();
+        // Only keys of exactly our shape go: a Project whose id nests under this one keeps
+        // its objects under the same prefixes.
+        let prefix = project_key(project, "revisions")?;
+        removed.revisions = self
+            .delete_matching(&prefix, |key| parse_revision_key(&prefix, key).is_some())
+            .await?;
+        let prefix = project_key(project, "checkpoints")?;
+        removed.checkpoints = self
+            .delete_matching(&prefix, |key| {
+                relative(&prefix, key)
+                    .and_then(|name| name.strip_suffix(CHECKPOINT_SUFFIX))
+                    .and_then(Seq::from_key)
+                    .is_some()
+            })
+            .await?;
+        let prefix = project_key(project, "current")?;
+        removed.views = self
+            .delete_matching(&prefix, |key| {
+                relative(&prefix, key).is_some_and(is_view_path)
+            })
+            .await?;
+        if let Some(root) = self.objects.folder.clone() {
+            let folder = project_folder(&root, project);
+            let dirs = ["revisions", "checkpoints", "current"]
+                .map(|name| (folder.join(name), true))
+                .to_vec();
+            blocking(move || remove_staging_files(&root, dirs, Duration::ZERO, false).map(drop))
+                .await?;
+        }
+        Ok(removed)
+    }
+
     async fn projects(&self) -> Result<Vec<ProjectId>> {
         let prefix = Key::from("projects");
         let mut listed = self.objects.store.list(Some(&prefix));
@@ -458,9 +507,15 @@ impl Store for ObjectBackend {
             report.checkpoints.push(seq);
         }
         if let Some(root) = self.objects.folder.clone() {
-            let project = project.clone();
+            // The root may hold files that are not ours, so only the marker's leftovers go
+            // from there.
+            let dirs = vec![
+                (root.clone(), false),
+                (root.join(PROBE_DIR), false),
+                (project_folder(&root, project), true),
+            ];
             report.staging_files =
-                blocking(move || remove_staging_files(&root, &project, grace, dry_run)).await?;
+                blocking(move || remove_staging_files(&root, dirs, grace, dry_run)).await?;
         }
         Ok(report)
     }
@@ -540,6 +595,20 @@ fn parse_revision_key(prefix: &Key, key: &Key) -> Option<(DocId, RevId)> {
     Some((DocId(parse_ulid(doc)?), RevId(parse_ulid(rev)?)))
 }
 
+/// Whether a path under `current/` is one the Current View writes: `doc/<slug>.md`,
+/// `adr/<slug>.md` or `journal/<slug>/<stamp>-<revision>.md`.
+fn is_view_path(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["doc" | "adr", file] => file.ends_with(".md"),
+        ["journal", _, file] => file
+            .strip_suffix(".md")
+            .and_then(|stem| stem.rsplit_once('-'))
+            .is_some_and(|(_, rev)| parse_ulid(rev).is_some()),
+        _ => false,
+    }
+}
+
 /// Accepts only the canonical spelling, which is the one we write.
 fn parse_ulid(text: &str) -> Option<Ulid> {
     Ulid::from_string(text)
@@ -616,6 +685,10 @@ fn create_root(root: &std::path::Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(&root)
 }
 
+fn project_folder(root: &std::path::Path, project: &ProjectId) -> PathBuf {
+    root.join("projects").join(project.as_str())
+}
+
 fn older_than(modified: SystemTime, grace: Duration) -> bool {
     // A modification time in the future (clock skew) counts as new.
     SystemTime::now()
@@ -656,17 +729,11 @@ fn remove_staged_copies(file: &std::path::Path) -> io::Result<()> {
 /// `list` hides staging files, so a crash's leftovers are only found by walking the filesystem.
 fn remove_staging_files(
     root: &std::path::Path,
-    project: &ProjectId,
+    mut pending: Vec<(PathBuf, bool)>,
     grace: Duration,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
     let mut removed = Vec::new();
-    // The root may hold files that are not ours, so only the marker's leftovers go from there.
-    let mut pending = vec![
-        (root.to_path_buf(), false),
-        (root.join(PROBE_DIR), false),
-        (root.join("projects").join(project.as_str()), true),
-    ];
     while let Some((dir, recurse)) = pending.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,

@@ -91,7 +91,7 @@ fn titles(page: &SearchPage) -> Vec<&str> {
 
 fn made(committed: &Committed) -> (DocId, RevId) {
     (
-        committed.entry.change.doc(),
+        committed.entry.change.doc().unwrap(),
         committed.entry.change.revision().unwrap(),
     )
 }

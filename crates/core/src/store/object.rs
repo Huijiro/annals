@@ -24,7 +24,8 @@ use super::types::{
     StoreId, SweepReport,
 };
 
-const MARKER: &str = "mcp-docs.json";
+/// The file at a Store's root that holds its Store ID and layout version.
+pub const MARKER: &str = "mcp-docs.json";
 const PROBE_DIR: &str = "_probe";
 const CHECKPOINT_SUFFIX: &str = ".json.zst";
 const CREATE_ATTEMPTS: u32 = 4;

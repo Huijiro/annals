@@ -1,0 +1,462 @@
+//! The requests and responses of every operation. MCP schemas are generated from these, and
+//! CLI `--json` output is the same JSON (spec §1).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::change::RevisionEnvelope;
+use crate::document::{AdrStatus, Kind, Slug};
+use crate::reference::{Pin, Staleness};
+use crate::revision::{DocumentFrontmatter, EntryFrontmatter};
+use crate::store::{DocId, ProjectId, RevId, Seq};
+
+/// What every response says about where it came from (spec §9).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Meta {
+    pub project: ProjectId,
+    pub store: StoreInfo,
+    /// The last Change Log entry the answer reflects; null while the log is empty.
+    pub as_of: Option<Seq>,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct StoreInfo {
+    pub id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Warning {
+    pub code: WarningCode,
+    pub message: String,
+    /// The Document concerned, as kind/slug.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+}
+
+impl Warning {
+    pub(super) fn new(code: WarningCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            document: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WarningCode {
+    /// A Repo Reference no longer matches what it was pinned to.
+    Stale,
+    MayBeBehind,
+    /// The Change Log holds an entry this binary cannot understand.
+    Halted,
+    /// The Store's layout is newer than this binary, so it cannot be written.
+    NewerLayout,
+    UnusableCheckpoint,
+    CheckpointNotWritten,
+    CurrentViewNotUpdated,
+    IndexNotUpdated,
+    SweepFailed,
+    StoreDisappeared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ReferenceOutput {
+    pub path: String,
+    #[serde(flatten)]
+    pub staleness: Staleness,
+    /// Null when the Revision was written without a checkout.
+    pub pin: Option<Pin>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct StalenessCounts {
+    pub fresh: usize,
+    pub changed: usize,
+    pub moved: usize,
+    pub missing: usize,
+    /// Cannot be checked, which is not the same as stale.
+    pub unverifiable: usize,
+}
+
+// search
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// Full-text terms, all of which must match. Without any, the newest come first.
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub kinds: Vec<Kind>,
+    /// ADR statuses; giving any leaves out everything but ADRs.
+    #[serde(default)]
+    pub statuses: Vec<AdrStatus>,
+    /// A result must carry all of these.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Only Journal Entries written on this branch.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// A date (2026-12-05) or an RFC 3339 time.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// A date, which includes the whole day, or an RFC 3339 time.
+    #[serde(default)]
+    pub until: Option<String>,
+    /// Only what has a Repo Reference to this path. Use it before editing a file.
+    #[serde(default)]
+    pub references_path: Option<String>,
+    /// Only Documents with a Repo Reference that is changed, moved or missing.
+    #[serde(default)]
+    pub stale_only: bool,
+    #[serde(default)]
+    pub include_superseded: bool,
+    #[serde(default)]
+    pub include_removed: bool,
+    /// 20 unless given, and at most 100.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SearchResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub results: Vec<SearchRow>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SearchRow {
+    pub id: DocId,
+    /// kind/slug, which every tool accepts to name the Document.
+    pub document: String,
+    pub kind: Kind,
+    pub slug: Slug,
+    pub title: String,
+    pub status: Option<AdrStatus>,
+    pub superseded: bool,
+    pub removed: bool,
+    /// Set when the result is one Journal Entry.
+    pub entry: Option<RevId>,
+    pub branch: Option<String>,
+    #[schemars(with = "String")]
+    pub at: jiff::Timestamp,
+    pub tags: Vec<String>,
+    pub snippet: String,
+    pub staleness: StalenessCounts,
+}
+
+// read
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug such as adr/use-postgres.
+    pub document: String,
+    /// An earlier Revision, or for a Journal one of its Entries. The latest unless given.
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub include_removed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ReadResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub id: DocId,
+    pub document: String,
+    pub kind: Kind,
+    pub slug: Slug,
+    /// Former Slugs.
+    pub aliases: Vec<Slug>,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub status: Option<AdrStatus>,
+    pub superseded_by: Vec<DocId>,
+    /// The reason given, while the Document is removed.
+    pub removed: Option<String>,
+    /// The Revision shown here. For a Journal, one Entry.
+    pub revision: RevId,
+    /// What `base_revision` must name to change the Document.
+    pub current_revision: RevId,
+    /// How many Revisions or Journal Entries there are; `history` lists them.
+    pub revisions: usize,
+    pub frontmatter: FrontmatterOutput,
+    pub body: String,
+    pub envelope: RevisionEnvelope,
+    pub references: Vec<ReferenceOutput>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FrontmatterOutput {
+    Document(DocumentFrontmatter),
+    JournalEntry(EntryFrontmatter),
+}
+
+// history
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug.
+    pub document: String,
+    /// 50 unless given, and at most 200.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct HistoryResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub id: DocId,
+    pub document: String,
+    pub current_revision: RevId,
+    /// Newest first.
+    pub changes: Vec<HistoryItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct HistoryItem {
+    /// The Change Log entry.
+    pub seq: Seq,
+    pub operation: Operation,
+    /// The Revision or Journal Entry committed, if the operation commits one.
+    pub revision: Option<RevId>,
+    /// What changed besides the body.
+    pub detail: Option<String>,
+    pub envelope: RevisionEnvelope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Create,
+    Revise,
+    AppendJournal,
+    SetAdrStatus,
+    Repin,
+    Remove,
+    Restore,
+}
+
+// brief
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BriefRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BriefResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub branch: Option<String>,
+    /// Markdown of at most about 2 KB.
+    pub brief: String,
+    pub counts: Counts,
+}
+
+/// Documents that are not removed, by Kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Counts {
+    pub docs: usize,
+    pub adrs: usize,
+    pub journals: usize,
+    /// Documents with a Repo Reference that is changed, moved or missing.
+    pub stale: usize,
+}
+
+// writes
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// doc or adr. Journals are created by `append_journal`.
+    pub kind: Kind,
+    pub title: String,
+    /// Lowercase words joined by '-'. Made from the title unless given.
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Markdown. Link to repository files as [text](repo:path/to/file) to have them watched.
+    pub body: String,
+    /// ADRs only; proposed unless given.
+    #[serde(default)]
+    pub status: Option<AdrStatus>,
+    /// ADRs only: the older ADR this one replaces.
+    #[serde(default)]
+    pub supersedes: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviseRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug.
+    pub document: String,
+    /// The `current_revision` you read.
+    pub base_revision: String,
+    /// The whole new body. Give this or `edits`, not both.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Applied in order to the base body; if any fails, nothing changes.
+    #[serde(default)]
+    pub edits: Vec<Edit>,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Replaces all the tags.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// A new Slug; the old one keeps working as an alias.
+    #[serde(default)]
+    pub slug: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Edit {
+    /// Replaces every occurrence of `find`, after checking how many there are.
+    Replace {
+        find: String,
+        replace: String,
+        #[serde(default = "once")]
+        expected_count: usize,
+    },
+    /// Replaces what is under a Markdown heading, up to the next heading of the same or a
+    /// higher level. The heading itself stays.
+    ReplaceSection {
+        /// The heading's text, optionally with its '#' marks to name the level.
+        heading: String,
+        content: String,
+    },
+}
+
+fn once() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppendJournalRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// A topic such as journal/release. The current branch's Journal unless given.
+    #[serde(default)]
+    pub journal: Option<String>,
+    /// Markdown. Its first line serves as the Entry's title.
+    pub body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The Entry this one corrects.
+    #[serde(default)]
+    pub corrects: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAdrStatusRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or adr/slug.
+    pub document: String,
+    /// The `current_revision` you read.
+    pub base_revision: String,
+    /// proposed can become accepted or rejected, and accepted can become deprecated.
+    pub status: AdrStatus,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepinRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug.
+    pub document: String,
+    /// The `current_revision` you read.
+    pub base_revision: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug.
+    pub document: String,
+    /// The `current_revision` you read.
+    pub base_revision: String,
+    /// One line, kept in the history.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    /// The removed Document's id, or the kind/slug it had.
+    pub document: String,
+    /// A new Slug, needed when its own has been taken since.
+    #[serde(default)]
+    pub slug: Option<String>,
+}
+
+/// What a write leaves behind.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct WriteResponse {
+    #[serde(flatten)]
+    pub meta: Meta,
+    pub id: DocId,
+    pub document: String,
+    pub kind: Kind,
+    pub slug: Slug,
+    pub title: String,
+    pub status: Option<AdrStatus>,
+    pub removed: bool,
+    /// The Change Log entry that committed the write.
+    pub committed: Seq,
+    /// The Revision or Journal Entry written, if the operation writes one.
+    pub revision: Option<RevId>,
+    /// What `base_revision` must name for the next change.
+    pub current_revision: RevId,
+    /// The Repo References of the current Revision.
+    pub references: Vec<ReferenceOutput>,
+}

@@ -1,7 +1,7 @@
 //! A Project in a Store: reading it, and committing changes to it under the commit rule
 //! (spec §5, ADR 0006).
 
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,6 +106,14 @@ pub enum Warning {
     Checkpoint(#[source] ProjectError),
     #[error("the change is committed, but the Current View was not updated: {0}")]
     CurrentView(#[source] ProjectError),
+}
+
+/// Where syncing stopped: at an entry this binary cannot understand (ADR 0009). Everything
+/// before it can still be read, and nothing can be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Halt {
+    pub seq: Seq,
+    pub reason: String,
 }
 
 /// Who is writing, and from which checkout. Revision Envelopes and Pins are built from this.
@@ -276,12 +284,27 @@ pub struct Project {
 }
 
 impl Project {
+    /// A Change Log that halts replay still opens, for reading up to the halt.
     pub async fn open(store: Arc<dyn Store>, id: ProjectId) -> Result<Self> {
         let capabilities = if store.read_only() {
             None
         } else {
             Some(store.probe().await?)
         };
+        Self::load(store, id, capabilities).await
+    }
+
+    /// Opens without writing anything to the Store, not even the probe's scratch object.
+    /// Commits on this handle write no derived objects.
+    pub async fn open_read_only(store: Arc<dyn Store>, id: ProjectId) -> Result<Self> {
+        Self::load(store, id, None).await
+    }
+
+    async fn load(
+        store: Arc<dyn Store>,
+        id: ProjectId,
+        capabilities: Option<Capabilities>,
+    ) -> Result<Self> {
         let mut state = ProjectState::default();
         let mut open_warning = None;
         if let Some(&seq) = store.checkpoints(&id).await?.last()
@@ -311,7 +334,7 @@ impl Project {
             open_warning,
             state: Mutex::new(state),
         };
-        project.sync().await?;
+        project.sync_readable().await?;
         Ok(project)
     }
 
@@ -337,6 +360,16 @@ impl Project {
     /// Replays whatever other writers have committed, and returns the new head.
     pub async fn sync(&self) -> Result<Option<Seq>> {
         Ok(self.synced().await?.head())
+    }
+
+    /// Like [`Project::sync`], but an entry this binary cannot understand is reported rather
+    /// than failing, because reads as of the entry before it are still right.
+    pub async fn sync_readable(&self) -> Result<Option<Halt>> {
+        match self.sync().await {
+            Ok(_) => Ok(None),
+            Err(ProjectError::Halted { seq, reason }) => Ok(Some(Halt { seq, reason })),
+            Err(error) => Err(error),
+        }
     }
 
     async fn synced(&self) -> Result<MutexGuard<'_, ProjectState>> {
@@ -413,9 +446,9 @@ impl Project {
             match self.store.append(&self.id, &entry, &revisions).await? {
                 AppendOutcome::SeqTaken => continue,
                 AppendOutcome::Appended => {
-                    let old_path = state.document(doc).and_then(view_path);
+                    let old_views = state.document(doc).map(view_files).unwrap_or_default();
                     state.apply(&entry)?;
-                    let warnings = self.after_commit(&state, &entry, old_path).await;
+                    let warnings = self.after_commit(&state, &entry, &old_views).await;
                     return Ok(Committed { entry, warnings });
                 }
             }
@@ -669,15 +702,27 @@ impl Project {
         .await
     }
 
-    /// Reads the current Revision, or the one named. Staleness is judged against `repo`.
+    /// Syncs, then reads the current Revision, or the one named. Staleness is judged against
+    /// `repo`.
     pub async fn read(
         &self,
         target: &DocRef,
         revision: Option<RevId>,
         repo: Option<&Repo>,
     ) -> Result<Reading> {
+        self.sync_readable().await?;
+        self.read_synced(target, revision, repo).await
+    }
+
+    /// [`Project::read`] as of the last sync, for callers that decide when to sync.
+    pub async fn read_synced(
+        &self,
+        target: &DocRef,
+        revision: Option<RevId>,
+        repo: Option<&Repo>,
+    ) -> Result<Reading> {
         let (document, superseded_by, as_of) = {
-            let state = self.synced().await?;
+            let state = self.state.lock().await;
             let document = state.resolve(target)?.clone();
             let superseded_by = state.superseded_by(document.id);
             let as_of = state.head().ok_or_else(|| Rejection::NotFound {
@@ -723,9 +768,15 @@ impl Project {
 
     /// Every Change Log entry about a Document, oldest first.
     pub async fn history(&self, target: &DocRef) -> Result<Vec<Entry>> {
-        let seqs = self.synced().await?.resolve(target)?.entries.clone();
+        self.sync_readable().await?;
+        let seqs = self.state.lock().await.resolve(target)?.entries.clone();
+        self.entries(&seqs).await
+    }
+
+    /// The Change Log entries with these numbers, in the order given.
+    pub async fn entries(&self, seqs: &[Seq]) -> Result<Vec<Entry>> {
         // Building the futures first, rather than inside the stream, keeps this one `Send`.
-        let reads: Vec<_> = seqs.into_iter().map(|seq| self.entry(seq)).collect();
+        let reads: Vec<_> = seqs.iter().map(|&seq| self.entry(seq)).collect();
         futures::stream::iter(reads)
             .buffered(CONCURRENT_READS)
             .try_collect()
@@ -762,7 +813,7 @@ impl Project {
         &self,
         state: &ProjectState,
         entry: &Entry,
-        old_path: Option<String>,
+        old_views: &BTreeMap<String, RevId>,
     ) -> Vec<Warning> {
         let mut warnings = Vec::new();
         if entry.seq.0 % self.checkpoint_interval == 0
@@ -776,7 +827,7 @@ impl Project {
             .is_some_and(|c| c.current_view == CurrentViewSupport::ClientWrites);
         if writes_views
             && let Some(document) = state.document(entry.change.doc())
-            && let Err(error) = self.write_view(document, old_path).await
+            && let Err(error) = self.write_views(document, old_views).await
         {
             warnings.push(Warning::CurrentView(error));
         }
@@ -788,75 +839,50 @@ impl Project {
         Ok(self.store.put_checkpoint(&self.id, seq, bytes).await?)
     }
 
-    /// `old_path` is where the Document's view was before the commit, if it had one.
-    async fn write_view(&self, document: &Document, old_path: Option<String>) -> Result<()> {
-        let path = view_path(document);
-        let mut changes = Vec::new();
-        if let Some(old) = old_path
-            && path.as_ref() != Some(&old)
-        {
-            changes.push(CurrentViewChange::Delete { path: old });
-        }
-        if let Some(path) = path {
-            let bytes = self.render_view(document).await?.into();
-            changes.push(CurrentViewChange::Put { path, bytes });
-        }
-        Ok(self.store.write_current_view(&self.id, &changes).await?)
-    }
-
-    async fn render_view(&self, document: &Document) -> Result<String> {
-        let body = if document.kind == Kind::Journal {
-            self.render_journal(document).await?
-        } else {
-            self.document_file(document.id, document.current)
-                .await?
-                .body
-        };
-        Ok(Revision {
-            frontmatter: document.frontmatter(),
-            body,
-        }
-        .to_markdown()?)
-    }
-
-    async fn journal_entry(
-        &self,
-        journal: DocId,
-        rev: RevId,
-    ) -> Result<(RevId, Revision<EntryFrontmatter>)> {
-        Ok((rev, self.revision_file(journal, rev).await?))
-    }
-
-    /// All of a Journal's Entries under one another, each headed by its time.
-    async fn render_journal(&self, journal: &Document) -> Result<String> {
-        let reads: Vec<_> = journal
-            .revisions
-            .iter()
-            .map(|record| self.journal_entry(journal.id, record.rev))
+    /// `old` is what the Document's views were before the commit.
+    async fn write_views(&self, document: &Document, old: &BTreeMap<String, RevId>) -> Result<()> {
+        let new = view_files(document);
+        let mut changes: Vec<CurrentViewChange> = old
+            .keys()
+            .filter(|path| !new.contains_key(*path))
+            .map(|path| CurrentViewChange::Delete { path: path.clone() })
             .collect();
-        let entries: Vec<(RevId, Revision<EntryFrontmatter>)> = futures::stream::iter(reads)
+        // A Journal Entry never changes, so only the files that are new need writing. That
+        // keeps an append from reading the whole Journal.
+        let puts: Vec<_> = new
+            .into_iter()
+            .filter(|(path, _)| document.kind != Kind::Journal || !old.contains_key(path))
+            .map(|(path, rev)| self.render_view(document, path, rev))
+            .collect();
+        let puts: Vec<CurrentViewChange> = futures::stream::iter(puts)
             .buffered(CONCURRENT_READS)
             .try_collect()
             .await?;
-        let mut body = String::new();
-        for (rev, file) in entries {
-            // A Revision id begins with the time it was made.
-            let at = Timestamp::try_from(rev.0.datetime()).map_err(|error| {
-                ProjectError::DamagedRevision {
-                    doc: journal.id,
-                    rev,
-                    reason: error.to_string(),
-                }
-            })?;
-            // Writing to a String cannot fail.
-            let _ = write!(body, "## {at:.0} · {rev}\n\n");
-            if let Some(corrected) = file.frontmatter.corrects {
-                let _ = write!(body, "Corrects {corrected}.\n\n");
+        changes.extend(puts);
+        Ok(self.store.write_current_view(&self.id, &changes).await?)
+    }
+
+    async fn render_view(
+        &self,
+        document: &Document,
+        path: String,
+        rev: RevId,
+    ) -> Result<CurrentViewChange> {
+        let text = if document.kind == Kind::Journal {
+            self.revision_file::<EntryFrontmatter>(document.id, rev)
+                .await?
+                .to_markdown()?
+        } else {
+            Revision {
+                frontmatter: document.frontmatter(),
+                body: self.document_file(document.id, rev).await?.body,
             }
-            body.push_str(file.body.trim_end());
-            body.push_str("\n\n");
-        }
-        Ok(body)
+            .to_markdown()?
+        };
+        Ok(CurrentViewChange::Put {
+            path,
+            bytes: text.into(),
+        })
     }
 }
 
@@ -867,12 +893,33 @@ fn replay(state: &mut ProjectState, entries: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-/// Where a Document's Current View lives; removed Documents have none.
-fn view_path(document: &Document) -> Option<String> {
+/// The Current View files of a Document, each with the Revision it shows: one per Journal
+/// Entry, and otherwise one for the Document. Removed Documents have none.
+fn view_files(document: &Document) -> BTreeMap<String, RevId> {
+    if document.removed.is_some() {
+        return BTreeMap::new();
+    }
+    let (kind, slug) = (document.kind, &document.slug);
+    if kind != Kind::Journal {
+        return BTreeMap::from([(format!("{kind}/{slug}.md"), document.current)]);
+    }
     document
-        .removed
-        .is_none()
-        .then(|| format!("{}/{}.md", document.kind, document.slug))
+        .revisions
+        .iter()
+        .map(|record| {
+            let (at, rev) = (view_stamp(record.rev), record.rev);
+            (format!("{kind}/{slug}/{at}-{rev}.md"), rev)
+        })
+        .collect()
+}
+
+/// When a Revision was made, which its id begins with, in a form every filesystem accepts.
+fn view_stamp(rev: RevId) -> String {
+    Timestamp::try_from(rev.0.datetime()).map_or_else(
+        // Only an id from beyond the year 9999 gets here, and a number still names it.
+        |_| rev.0.timestamp_ms().to_string(),
+        |at| at.strftime("%Y%m%dT%H%M%SZ").to_string(),
+    )
 }
 
 fn statuses(

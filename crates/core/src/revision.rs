@@ -1,6 +1,7 @@
 //! The Revision file: Markdown with YAML frontmatter, holding only what the author controls
 //! (spec §3). Everything recorded automatically is in the Revision Envelope instead.
 
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ pub enum FrontmatterError {
     Yaml(#[from] yaml_serde::Error),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentFrontmatter {
     pub id: DocId,
@@ -32,7 +33,7 @@ pub struct DocumentFrontmatter {
     pub supersedes: Option<DocId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntryFrontmatter {
     pub journal: DocId,

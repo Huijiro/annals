@@ -12,13 +12,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-pub use object::ObjectBackend;
+pub use object::{MARKER, ObjectBackend};
 pub use types::{
     AppendAtomicity, AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId,
     ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError,
     StoreId, SweepReport,
 };
-pub use url::open_store;
+pub use url::{folder_of, open_store};
 
 /// A Store Backend. The commit rule (ADR 0006) is the caller's job: this trait only guarantees
 /// that at most one writer gets each sequence number.

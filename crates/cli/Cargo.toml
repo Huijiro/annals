@@ -1,0 +1,17 @@
+[package]
+name = "mcp-docs"
+description = "Repo-linked working memory for coding agents, stored outside git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mcp-docs"
+path = "src/main.rs"
+
+[dependencies]
+mcp-docs-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true

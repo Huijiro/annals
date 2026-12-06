@@ -19,6 +19,9 @@ pub const LAYOUT_VERSION: u32 = 1;
 /// The Change Log entry format this binary writes.
 pub const ENTRY_FORMAT: u32 = 1;
 
+/// How many of a Project's Checkpoints a sweep leaves.
+pub const CHECKPOINTS_KEPT: usize = 3;
+
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, thiserror::Error)]
@@ -301,10 +304,13 @@ impl CurrentViewChange {
     }
 }
 
+/// What a sweep deleted, or in a dry run would delete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Unreferenced Revisions that were deleted.
+    /// Revisions that were not to be kept.
     pub revisions: Vec<(DocId, RevId)>,
-    /// Leftover staging files that were deleted (local folders only).
-    pub staging_files: usize,
+    /// Leftover staging files, relative to the folder (local folders only).
+    pub staging_files: Vec<String>,
+    /// Checkpoints older than the latest [`CHECKPOINTS_KEPT`].
+    pub checkpoints: Vec<Seq>,
 }

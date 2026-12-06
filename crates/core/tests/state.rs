@@ -465,7 +465,7 @@ fn removal_frees_slugs_and_restoring_needs_a_free_one() {
     let (squatter, _) = log.create(Kind::Doc, "first");
     assert!(matches!(
         log.reject(restore(doc, None)),
-        Rejection::SlugTaken { by, .. } if by == usurper
+        Rejection::RestoreSlugTaken { by, .. } if by == usurper
     ));
     log.commit(restore(doc, Some("third")));
     let document = log.0.document(doc).unwrap();
@@ -537,4 +537,66 @@ fn a_checkpoint_restores_the_state_and_its_slug_index() {
     assert_eq!(loaded.to_checkpoint().unwrap(), bytes);
     assert!(ProjectState::from_checkpoint(&bytes[..bytes.len() / 2]).is_err());
     assert!(ProjectState::from_checkpoint(b"not zstd").is_err());
+}
+
+fn erased(doc: DocId, rev: RevId) -> Change {
+    Change::Erased {
+        doc,
+        rev,
+        reason: None,
+    }
+}
+
+#[test]
+fn erasure_spares_only_what_a_document_could_still_replace() {
+    let mut log = Log::default();
+    let (doc, first) = log.create(Kind::Doc, "doc");
+    assert!(matches!(
+        log.reject(erased(doc, first)),
+        Rejection::EraseCurrent { removed: false, .. }
+    ));
+    assert!(matches!(
+        log.reject(erased(doc, RevId::generate())),
+        Rejection::NotFound { .. }
+    ));
+    log.commit(revise(doc, first, None));
+    log.commit(erased(doc, first));
+    let seq = log.0.head().unwrap();
+    assert_eq!(
+        log.reject(erased(doc, first)),
+        Rejection::Erased {
+            doc,
+            rev: first,
+            seq
+        }
+    );
+    let current = log.0.document(doc).unwrap().current;
+    assert_ne!(current, first);
+
+    // An ADR can be rewritten while proposed, and never after.
+    let (adr, body) = log.create(Kind::Adr, "adr");
+    assert!(matches!(
+        log.reject(erased(adr, body)),
+        Rejection::EraseCurrent { .. }
+    ));
+    log.status(adr, body, AdrStatus::Rejected);
+    log.commit(erased(adr, body));
+    assert_eq!(log.0.document(adr).unwrap().current, body);
+    assert!(matches!(
+        log.reject(repin(adr, body)),
+        Rejection::Erased { .. }
+    ));
+
+    // Journal Entries go one at a time, the latest too, and the Journal takes more.
+    let (journal, entry) = log.journal("notes");
+    log.commit(erased(journal, entry));
+    let next = RevId::generate();
+    log.commit(append(journal, next, None, Some(entry)));
+    log.remove(journal, next);
+    log.commit(erased(journal, next));
+    assert!(log.0.document(journal).unwrap().removed.is_some());
+
+    let restored = ProjectState::from_checkpoint(&log.0.to_checkpoint().unwrap()).unwrap();
+    assert_eq!(restored, log.0);
+    assert!(restored.document(journal).unwrap().erased(entry).is_some());
 }

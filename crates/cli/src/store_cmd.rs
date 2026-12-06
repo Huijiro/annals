@@ -1,4 +1,4 @@
-//! `mcp-docs store add | list | check`.
+//! `mcp-docs store add | list | check | sweep`.
 
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use mcp_docs_core::credentials::{
     CredentialsConfig, EnvCredentials, FieldLabels, Helper, Host, SecretSource, wrangler_accounts,
 };
-use mcp_docs_core::ops::{StoreConfig, UserConfig};
+use mcp_docs_core::ops::{StoreConfig, SweepRequest, SweepResponse, UserConfig};
 use mcp_docs_core::store::{
     Addressing, MARKER, ObjectBackend, Preset, PresetInput, ProjectId, S3Location, Store as _,
     StoreId, folder_of, open_s3,
@@ -17,7 +17,9 @@ use mcp_docs_core::store::{
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, Table, value};
 
+use crate::context::Global;
 use crate::credentials_cmd::{CLOUDFLARE_TOKEN_ENV, TokenArgs};
+use crate::output;
 
 const DEFAULT_PREFIX: &str = "mcp-docs";
 
@@ -38,6 +40,19 @@ pub enum StoreCommand {
         name: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Delete what no Change Log needs, from every Project of a Store
+    ///
+    /// That is Revisions that were never committed and are over 24 hours old, leftovers of
+    /// interrupted writes, and all but the latest three Checkpoints. It also happens by itself,
+    /// at most once a day per Store.
+    Sweep {
+        /// A Store of the User Config, instead of the repository's
+        #[arg(long, value_name = "NAME")]
+        store: Option<String>,
+        /// Only report what would be deleted
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -192,12 +207,72 @@ pub struct AddArgs {
     force: bool,
 }
 
-pub async fn run(command: StoreCommand) -> anyhow::Result<()> {
+pub async fn run(global: &Global, command: StoreCommand) -> anyhow::Result<()> {
     match command {
         StoreCommand::Add(args) => add(*args).await,
         StoreCommand::List { json } => list(json),
         StoreCommand::Check { name, json } => check(name.as_deref(), json).await,
+        StoreCommand::Sweep { store, dry_run } => sweep(global, store, dry_run).await,
     }
+}
+
+async fn sweep(global: &Global, store: Option<String>, dry_run: bool) -> anyhow::Result<()> {
+    let request = SweepRequest {
+        repo_path: None,
+        store,
+        dry_run,
+    };
+    let swept = global.engine()?.sweep_store(request).await?;
+    output::warn(&swept.warnings);
+    if as_json(global.json) {
+        println!("{}", serde_json::to_string_pretty(&swept)?);
+    } else {
+        print!("{}", described(&swept));
+    }
+    let skipped = swept
+        .projects
+        .iter()
+        .filter(|project| project.skipped.is_some())
+        .count();
+    if skipped > 0 {
+        bail!("{skipped} Project(s) were not swept");
+    }
+    Ok(())
+}
+
+fn described(swept: &SweepResponse) -> String {
+    let verb = if swept.dry_run {
+        "Would delete"
+    } else {
+        "Deleted"
+    };
+    let mut lines = vec![format!("Store {}", swept.store.url)];
+    for project in &swept.projects {
+        if project.skipped.is_some() {
+            lines.push(format!("{}: skipped", project.project));
+            continue;
+        }
+        lines.push(format!(
+            "{}: {verb} {} Revision(s) and {} Checkpoint(s)",
+            project.project,
+            project.revisions.len(),
+            project.checkpoints.len()
+        ));
+        for found in &project.revisions {
+            lines.push(format!(
+                "  Revision {} of Document {}",
+                found.revision, found.document
+            ));
+        }
+    }
+    lines.push(format!(
+        "{verb} {} leftover staging file(s)",
+        swept.staging_files.len()
+    ));
+    for file in &swept.staging_files {
+        lines.push(format!("  {file}"));
+    }
+    lines.join("\n") + "\n"
 }
 
 fn config_path() -> anyhow::Result<PathBuf> {

@@ -13,7 +13,7 @@ use ulid::Ulid;
 use super::engine::{Engine, Session};
 use super::staleness::{Judged, is_stale, stale_warning, tracks_staleness};
 use super::types::{
-    Export, ExportFile, ExportRequest, FrontmatterOutput, HistoryItem, HistoryRequest,
+    Erasure, Export, ExportFile, ExportRequest, FrontmatterOutput, HistoryItem, HistoryRequest,
     HistoryResponse, IndexRequest, IndexState, LogItem, LogRequest, LogResponse, Operation,
     ReadRequest, ReadResponse, ReferenceOutput, SearchRequest, SearchResponse, SearchRow,
     WarningCode,
@@ -108,16 +108,41 @@ pub(super) fn find<'a>(
                     document,
                     document.removed.as_deref().unwrap_or_default(),
                 )),
-                _ => Err(OpsError::Ambiguous {
-                    document: target.to_string(),
-                    ids: gone
-                        .iter()
-                        .map(|document| document.id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                }),
+                _ => Err(ambiguous(target, &gone)),
             }
         }
+    }
+}
+
+/// The Document that restoring `target` is about. By Slug, that is the removed Document that
+/// had it, even when a live one has taken it since, so that restoring says so.
+pub(super) fn find_removed<'a>(state: &'a ProjectState, target: &DocRef) -> Result<&'a Document> {
+    if let DocRef::Slug(kind, slug) = target {
+        let gone: Vec<&Document> = state
+            .documents()
+            .filter(|document| {
+                document.removed.is_some()
+                    && document.kind == *kind
+                    && document.slugs().any(|had| had == slug)
+            })
+            .collect();
+        match gone.as_slice() {
+            [] => {}
+            [document] => return Ok(document),
+            several => return Err(ambiguous(target, several)),
+        }
+    }
+    find(state, target, true)
+}
+
+fn ambiguous(target: &DocRef, gone: &[&Document]) -> OpsError {
+    OpsError::Ambiguous {
+        document: target.to_string(),
+        ids: gone
+            .iter()
+            .map(|document| document.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
     }
 }
 
@@ -174,7 +199,7 @@ impl Session {
         Ok(self.handle.project.state_as_of(seq).await?)
     }
 
-    fn read_response(mut self, reading: Reading) -> ReadResponse {
+    pub(super) fn read_response(mut self, reading: Reading) -> ReadResponse {
         let references: Vec<ReferenceOutput> = reading
             .references
             .into_iter()
@@ -213,6 +238,7 @@ impl Session {
             body: reading.body,
             envelope: reading.envelope,
             references,
+            erased: reading.erased.map(erasure),
         }
     }
 }
@@ -411,7 +437,7 @@ impl Engine {
                 Ok(LogItem {
                     id,
                     document: name_of(document),
-                    change: history_item(entry),
+                    change: history_item(entry, document),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -493,7 +519,7 @@ impl Engine {
             .entries(&seqs)
             .await?
             .into_iter()
-            .map(history_item)
+            .map(|entry| history_item(entry, &document))
             .collect();
         let name = name_of(&document);
         let judged = Judged::new(&session.repo, &document.pins).await?;
@@ -579,7 +605,7 @@ impl Engine {
                     "## {:.0} · {}\n\n{}\n\n",
                     entry.envelope.at,
                     record.rev,
-                    entry.body.trim_end()
+                    shown(&entry)
                 ));
             }
             text
@@ -590,7 +616,11 @@ impl Engine {
                 .await?;
             Revision {
                 frontmatter: document.frontmatter(),
-                body: reading.body,
+                body: if reading.erased.is_some() {
+                    format!("{}\n", shown(&reading))
+                } else {
+                    reading.body
+                },
             }
             .to_markdown()
             .map_err(|error| OpsError::from(crate::project::ProjectError::from(error)))?
@@ -678,13 +708,39 @@ fn parse_seq_cursor(cursor: Option<&str>, listing: &str) -> Result<Option<Seq>> 
         .transpose()
 }
 
-fn history_item(entry: Entry) -> HistoryItem {
+/// A Revision's body, or that there is none any more.
+fn shown(reading: &Reading) -> String {
+    match &reading.erased {
+        Some(entry) => format!("*Erased in Change Log entry {}.*", entry.seq),
+        None => reading.body.trim_end().to_owned(),
+    }
+}
+
+/// What the entry that erased a Revision says about it.
+fn erasure(entry: Entry) -> Erasure {
+    Erasure {
+        seq: entry.seq,
+        reason: match entry.change {
+            Change::Erased { reason, .. } => reason,
+            _ => None,
+        },
+        by: entry.envelope.author,
+        at: entry.envelope.at,
+    }
+}
+
+fn history_item(entry: Entry, document: &Document) -> HistoryItem {
     let (operation, detail) = describe(&entry.change);
+    let committed = entry.change.revision();
     HistoryItem {
         seq: entry.seq,
         operation,
-        revision: entry.change.revision(),
+        revision: match &entry.change {
+            Change::Erased { rev, .. } => Some(*rev),
+            _ => committed,
+        },
         detail,
+        erased: committed.and_then(|rev| document.erased(rev)),
         envelope: entry.envelope,
     }
 }
@@ -719,6 +775,7 @@ fn describe(change: &Change) -> (Operation, Option<String>) {
             Operation::Restore,
             slug.as_ref().map(|slug| format!("as {slug}")),
         ),
+        Change::Erased { reason, .. } => (Operation::Erased, reason.clone()),
     }
 }
 

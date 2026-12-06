@@ -925,3 +925,125 @@ async fn a_file_that_is_no_database_is_reported() {
         Err(IndexError::Corrupt(_))
     ));
 }
+
+const SECRET: &str = "THISISAVERYLONGANDVERYOBVIOUSTESTVALUE";
+
+/// The database and its write-ahead log, as bytes: purged text is in neither.
+fn on_disk(fixture: &Fixture, name: &str, text: &str) -> bool {
+    // FTS5 stores terms in lowercase.
+    let wanted = [text.to_owned(), text.to_lowercase()];
+    ["", "-wal"].iter().any(|suffix| {
+        let bytes = std::fs::read(fixture.path(&format!("{name}{suffix}"))).unwrap_or_default();
+        wanted.iter().any(|text| {
+            bytes
+                .windows(text.len())
+                .any(|found| found == text.as_bytes())
+        })
+    })
+}
+
+/// A history holding the secret in an earlier Revision of a Doc, in a Journal Entry, and in
+/// the current Revision of an accepted ADR; then the three, and what to erase.
+async fn leaked(fixture: &Fixture) -> [(DocId, RevId); 3] {
+    let context = detached();
+    let project = &fixture.project;
+    let first = fixture
+        .create(doc("keys", "Keys", &format!("{SECRET} old\n")))
+        .await;
+    project
+        .revise(&context, &first.0.into(), revise(first.1, "rotated\n"))
+        .await
+        .unwrap();
+    fixture
+        .append(&context, note("work", "Harmless.\n", &[]))
+        .await;
+    let entry = fixture
+        .append(&context, note("work", &format!("{SECRET} pasted\n"), &[]))
+        .await;
+    let frozen = fixture
+        .create(adr(
+            "vault",
+            "Vault",
+            &format!("{SECRET} in [auth](repo:src/auth.rs)\n"),
+        ))
+        .await;
+    project
+        .set_adr_status(&context, &frozen.0.into(), frozen.1, AdrStatus::Accepted)
+        .await
+        .unwrap();
+    [first, entry, frozen]
+}
+
+async fn erase(fixture: &Fixture, targets: &[(DocId, RevId)]) {
+    for &(doc, rev) in targets {
+        let done = fixture
+            .project
+            .erase(&detached(), &doc.into(), rev, None)
+            .await
+            .unwrap();
+        assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+    }
+}
+
+async fn purged(fixture: &Fixture, index: &SqliteIndex, name: &str, targets: &[(DocId, RevId)]) {
+    let [_, entry, frozen] = targets else {
+        panic!("three targets");
+    };
+    assert_eq!(index.search(&text(SECRET)).await.unwrap().hits, []);
+    assert_eq!(index.search(&text("pasted")).await.unwrap().hits, []);
+    assert_eq!(index.referencing("src/auth.rs").await.unwrap(), []);
+    let all = index.search(&recent()).await.unwrap();
+    assert!(
+        all.hits
+            .iter()
+            .all(|hit| hit.journal_entry != Some(entry.1))
+    );
+    assert_eq!(all.hits.len(), 3, "{:?}", titles(&all));
+    let named = index.search(&text("vault")).await.unwrap();
+    assert_eq!(docs(&named), [frozen.0]);
+    assert!(named.hits[0].snippet.is_empty() && named.hits[0].pins.is_empty());
+    assert!(!on_disk(fixture, name, SECRET));
+}
+
+#[tokio::test]
+async fn catching_up_with_an_erasure_purges_the_text() {
+    let fixture = Fixture::new().await;
+    let targets = leaked(&fixture).await;
+    fixture.catch_up().await;
+    assert_eq!(fixture.search(&text(SECRET)).await.hits.len(), 2);
+    assert!(on_disk(&fixture, "index.db", SECRET));
+
+    erase(&fixture, &targets).await;
+    fixture.catch_up().await;
+    purged(&fixture, &fixture.index, "index.db", &targets).await;
+}
+
+#[tokio::test]
+async fn an_index_built_after_an_erasure_never_asks_for_the_content() {
+    let fixture = Fixture::new().await;
+    let targets = leaked(&fixture).await;
+    erase(&fixture, &targets).await;
+    // One entry per transaction, so the Revisions are met before the entries erasing them.
+    let index = fixture
+        .open("later.db")
+        .await
+        .with_batch_size(NonZeroUsize::MIN);
+    fixture.catch_up_into(&index).await;
+    purged(&fixture, &index, "later.db", &targets).await;
+}
+
+#[tokio::test]
+async fn a_catch_up_from_a_state_older_than_an_erasure_copes() {
+    let fixture = Fixture::new().await;
+    let targets = leaked(&fixture).await;
+    let before = fixture.project.state().await;
+    erase(&fixture, &targets).await;
+    fixture
+        .index
+        .catch_up(fixture.store.as_ref(), &before)
+        .await
+        .unwrap();
+    assert_eq!(fixture.search(&text(SECRET)).await.hits, []);
+    fixture.catch_up().await;
+    purged(&fixture, &fixture.index, "index.db", &targets).await;
+}

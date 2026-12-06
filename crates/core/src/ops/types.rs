@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::change::RevisionEnvelope;
+use crate::change::{Author, RevisionEnvelope};
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::{Pin, Staleness};
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter};
@@ -61,6 +61,8 @@ pub enum WarningCode {
     IndexNotUpdated,
     SweepFailed,
     StoreDisappeared,
+    /// The Revision to erase had already been erased.
+    AlreadyErased,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -200,6 +202,19 @@ pub struct ReadResponse {
     pub body: String,
     pub envelope: RevisionEnvelope,
     pub references: Vec<ReferenceOutput>,
+    /// Set when a human has erased this Revision: its content is destroyed, so the body and
+    /// references are empty because nothing is left, not because nothing was written.
+    pub erased: Option<Erasure>,
+}
+
+/// The Change Log entry that erased a Revision.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Erasure {
+    pub seq: Seq,
+    pub by: Author,
+    #[schemars(with = "String")]
+    pub at: jiff::Timestamp,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -244,10 +259,12 @@ pub struct HistoryItem {
     /// The Change Log entry.
     pub seq: Seq,
     pub operation: Operation,
-    /// The Revision or Journal Entry committed, if the operation commits one.
+    /// The Revision or Journal Entry committed or erased, if the operation concerns one.
     pub revision: Option<RevId>,
     /// What changed besides the body.
     pub detail: Option<String>,
+    /// The entry that has since erased the Revision this change committed.
+    pub erased: Option<Seq>,
     pub envelope: RevisionEnvelope,
 }
 
@@ -261,6 +278,7 @@ pub enum Operation {
     Repin,
     Remove,
     Restore,
+    Erased,
 }
 
 // log, which only the CLI offers
@@ -513,6 +531,61 @@ pub struct RestoreRequest {
     pub slug: Option<String>,
 }
 
+// Erasure and sweep, which only the CLI offers
+
+#[derive(Debug, Clone, Default)]
+pub struct EraseRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// An id, or kind/slug.
+    pub document: String,
+    /// The Revision or Journal Entry to destroy.
+    pub revision: String,
+    /// One line, kept in the history, so it must not repeat what is being destroyed.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SweepRequest {
+    /// A directory inside the repository concerned, when it is not the workspace's.
+    pub repo_path: Option<String>,
+    /// A Store named in the User Config, instead of the repository's.
+    pub store: Option<String>,
+    /// Only report what would be deleted.
+    pub dry_run: bool,
+}
+
+/// What sweeping a Store deleted, or in a dry run would delete.
+#[derive(Debug, Clone, Serialize)]
+pub struct SweepResponse {
+    pub store: StoreInfo,
+    pub dry_run: bool,
+    pub projects: Vec<ProjectSweep>,
+    /// Leftovers of interrupted writes to a local folder.
+    pub staging_files: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectSweep {
+    pub project: ProjectId,
+    /// Revisions that no Change Log entry names, or that one has erased.
+    pub revisions: Vec<SweptRevision>,
+    /// Checkpoints older than the latest three.
+    pub checkpoints: Vec<Seq>,
+    /// Why nothing of this Project was looked at.
+    pub skipped: Option<String>,
+    /// It was skipped because its log holds an entry this binary cannot understand.
+    #[serde(skip)]
+    pub halted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SweptRevision {
+    pub document: DocId,
+    pub revision: RevId,
+}
+
 /// What a write leaves behind.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WriteResponse {
@@ -529,6 +602,9 @@ pub struct WriteResponse {
     pub committed: Seq,
     /// The Revision or Journal Entry written, if the operation writes one.
     pub revision: Option<RevId>,
+    /// The Revision or Journal Entry destroyed, by an erasure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub erased: Option<RevId>,
     /// What `base_revision` must name for the next change.
     pub current_revision: RevId,
     /// The Repo References of the current Revision.

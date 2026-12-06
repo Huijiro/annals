@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 
 use super::engine::{Engine, Session};
-use super::queries::{find, name_of, parse_revision, parse_target};
+use super::queries::{find, find_removed, name_of, parse_revision, parse_target};
 use super::staleness::{Judged, stale_warning};
 use super::types::{
-    AppendJournalRequest, CreateRequest, RemoveRequest, RepinRequest, RestoreRequest,
-    ReviseRequest, SetAdrStatusRequest, Warning, WarningCode, WriteResponse,
+    AppendJournalRequest, CreateRequest, EraseRequest, ReadResponse, RemoveRequest, RepinRequest,
+    RestoreRequest, ReviseRequest, SetAdrStatusRequest, Warning, WarningCode, WriteResponse,
 };
 use super::{OpsError, Result, edit};
 use crate::change::Change;
@@ -76,6 +76,7 @@ impl Engine {
                 CommitWarning::Checkpoint(_) => WarningCode::CheckpointNotWritten,
                 CommitWarning::CurrentView(_) => WarningCode::CurrentViewNotUpdated,
                 CommitWarning::UnusableCheckpoint { .. } => WarningCode::UnusableCheckpoint,
+                CommitWarning::AlreadyErased(_) => WarningCode::AlreadyErased,
             };
             session.warn(Warning::new(code, warning.to_string()));
         }
@@ -121,6 +122,10 @@ impl Engine {
             removed: document.removed.is_some(),
             committed: committed.entry.seq,
             revision: committed.entry.change.revision(),
+            erased: match committed.entry.change {
+                Change::Erased { rev, .. } => Some(rev),
+                _ => None,
+            },
             current_revision: document.current,
             references,
         })
@@ -308,8 +313,58 @@ impl Engine {
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         handle.project.sync().await?;
-        let doc = find(&handle.project.state().await, &target, true)?.id;
+        let doc = find_removed(&handle.project.state().await, &target)?.id;
         let result = handle.project.restore(&context, doc, slug).await;
+        self.committed(session, result).await
+    }
+
+    /// The Revision an [`Engine::erase`] would destroy, so that a human can be asked about it,
+    /// after checking that it may be.
+    pub async fn read_to_erase(
+        &self,
+        roots: &[PathBuf],
+        request: &EraseRequest,
+    ) -> Result<ReadResponse> {
+        if self.read_only() {
+            return Err(OpsError::ReadOnly);
+        }
+        let target = parse_target(&request.document)?;
+        let rev = parse_revision("revision", &request.revision)?;
+        let mut session = self.session(roots, request.repo_path.as_deref()).await?;
+        session.catch_up_to_read(true).await?;
+        let state = session.handle.project.state().await;
+        let document = find(&state, &target, true)?;
+        // Erasing again is allowed, to finish an erasure.
+        if document.erased(rev).is_none() {
+            state
+                .validate(&Change::Erased {
+                    doc: document.id,
+                    rev,
+                    reason: request.reason.clone(),
+                })
+                .map_err(|rejection| OpsError::from_project(rejection.into(), &state))?;
+        }
+        let reading = session
+            .handle
+            .project
+            .read_synced(&DocRef::Id(document.id), Some(rev), Some(&session.repo))
+            .await?;
+        Ok(session.read_response(reading))
+    }
+
+    /// Destroys one Revision's content. Only the CLI offers it (ADR 0008).
+    pub async fn erase(&self, roots: &[PathBuf], request: EraseRequest) -> Result<WriteResponse> {
+        let target = parse_target(&request.document)?;
+        let rev = parse_revision("revision", &request.revision)?;
+        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let handle = session.handle.clone();
+        let _writing = handle.writes.lock().await;
+        handle.project.sync().await?;
+        let doc = find(&handle.project.state().await, &target, true)?.id;
+        let result = handle
+            .project
+            .erase(&context, &DocRef::Id(doc), rev, request.reason.as_deref())
+            .await;
         self.committed(session, result).await
     }
 }

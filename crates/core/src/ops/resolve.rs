@@ -70,13 +70,11 @@ pub(super) fn resolve(
             let project = named.ok_or_else(|| OpsError::UnresolvedProject {
                 store: name.clone(),
             })?;
-            let relative = store
-                .url
-                .strip_prefix("file://")
-                .is_some_and(|path| !Path::new(path).has_root());
             let location = Location::Configured {
                 config: Box::new(store.clone()),
-                base: relative.then(|| repo.main_worktree_root()).transpose()?,
+                base: is_relative_folder(store)
+                    .then(|| repo.main_worktree_root())
+                    .transpose()?,
             };
             (project, location)
         }
@@ -97,6 +95,37 @@ pub(super) fn resolve(
         project,
         store,
     })
+}
+
+/// The Store the User Config calls `name`. A relative folder is the one of the repository
+/// concerned.
+pub(super) fn named(
+    config: &UserConfig,
+    cwd: &Path,
+    repo_path: Option<&str>,
+    name: String,
+) -> Result<Location> {
+    let Some(store) = config.stores.get(&name) else {
+        return Err(OpsError::UnknownStore { name });
+    };
+    let base = is_relative_folder(store)
+        .then(|| main_worktree(cwd, repo_path))
+        .transpose()?;
+    Ok(Location::Configured {
+        config: Box::new(store.clone()),
+        base,
+    })
+}
+
+fn main_worktree(cwd: &Path, repo_path: Option<&str>) -> Result<PathBuf> {
+    Ok(find_repo(cwd, &[], repo_path)?.main_worktree_root()?)
+}
+
+fn is_relative_folder(store: &StoreConfig) -> bool {
+    store
+        .url
+        .strip_prefix("file://")
+        .is_some_and(|path| !Path::new(path).has_root())
 }
 
 /// The repository named by the request, else the first of the client's roots that is in one,

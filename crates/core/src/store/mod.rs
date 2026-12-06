@@ -19,9 +19,9 @@ pub use object::{MARKER, ObjectBackend};
 pub use presets::{Preset, PresetInput};
 pub use s3::{Addressing, S3Location, S3Settings, open_s3, s3_objects};
 pub use types::{
-    AppendAtomicity, AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId,
-    ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result, RevId, Seq, StoreError,
-    StoreId, SweepReport,
+    AppendAtomicity, AppendOutcome, CHECKPOINTS_KEPT, Capabilities, CurrentViewChange,
+    CurrentViewSupport, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION, ProbeRecord, ProjectId, Result,
+    RevId, Seq, StoreError, StoreId, SweepReport,
 };
 pub use url::{folder_of, open_store};
 
@@ -99,15 +99,25 @@ pub trait Store: Debug + Send + Sync {
         changes: &[CurrentViewChange],
     ) -> Result<()>;
 
-    /// Deletes Revisions that are not in `referenced` and are older than `grace`, plus any
-    /// leftover staging files of that age.
+    /// Destroys the content of one Revision, and any staged copy of it. Succeeds when it is
+    /// already gone. The caller must have committed the `erased` entry first (ADR 0008).
+    async fn erase_revision(&self, project: &ProjectId, doc: DocId, rev: RevId) -> Result<()>;
+
+    /// The Projects that have anything in the Store, in order.
+    async fn projects(&self) -> Result<Vec<ProjectId>>;
+
+    /// Deletes Revisions that are not in `keep` and are older than `grace`, leftover staging
+    /// files of that age, and all but the latest [`CHECKPOINTS_KEPT`] Checkpoints. With
+    /// `dry_run`, only reports them.
     ///
-    /// `referenced` must hold every Revision named anywhere in the Project's Change Log. The grace
-    /// period protects Revisions whose entry is still being written.
+    /// `keep` must hold every Revision named anywhere in the Project's Change Log and not
+    /// erased by it. The grace period protects Revisions whose entry is still being written,
+    /// and is measured from when the Store says an object was last modified.
     async fn sweep(
         &self,
         project: &ProjectId,
-        referenced: &HashSet<(DocId, RevId)>,
+        keep: &HashSet<(DocId, RevId)>,
         grace: Duration,
+        dry_run: bool,
     ) -> Result<SweepReport>;
 }

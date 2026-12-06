@@ -50,6 +50,36 @@ impl ScanIndex {
         }
     }
 
+    /// The content of an erased Revision: only when and where it was written.
+    async fn nothing(
+        &self,
+        store: &dyn Store,
+        document: &Document,
+        record: RevisionRecord,
+    ) -> Result<Content, IndexError> {
+        Ok(Content {
+            body: String::new(),
+            tags: Vec::new(),
+            paths: Vec::new(),
+            envelope: self.envelope(store, document, record).await?,
+        })
+    }
+
+    async fn envelope(
+        &self,
+        store: &dyn Store,
+        document: &Document,
+        record: RevisionRecord,
+    ) -> Result<RevisionEnvelope, IndexError> {
+        let found = store.entry(&self.project, record.seq).await?;
+        found.map(|entry| entry.envelope).ok_or_else(|| {
+            IndexError::Corrupt(format!(
+                "Revision {} of {} names Change Log entry {}, now gone",
+                record.rev, document.id, record.seq
+            ))
+        })
+    }
+
     async fn content(
         &self,
         store: &dyn Store,
@@ -72,11 +102,7 @@ impl ScanIndex {
                 .map_err(|error| damaged(error.to_string()))?;
             (file.body, Vec::new())
         };
-        let envelope = store
-            .entry(&self.project, record.seq)
-            .await?
-            .ok_or_else(|| damaged(format!("names Change Log entry {}, now gone", record.seq)))?
-            .envelope;
+        let envelope = self.envelope(store, document, record).await?;
         let paths = repo_references(&body)
             .map_err(|error| damaged(error.to_string()))?
             .into_iter()
@@ -114,10 +140,22 @@ impl Index for ScanIndex {
         // A caller holding an older state must not take the Index back.
         if after >= before {
             for document in state.documents() {
+                for record in &document.revisions {
+                    if record.erased.is_some() {
+                        snapshot.contents.remove(&(document.id, record.rev));
+                    }
+                }
                 for &record in indexed(document) {
                     let key = (document.id, record.rev);
                     if let Entry::Vacant(missing) = snapshot.contents.entry(key) {
-                        missing.insert(self.content(store, document, record).await?);
+                        // An erased Journal Entry is no hit; an erased current Revision is one
+                        // without a body, so that the Document is still found by name.
+                        let content = match record.erased {
+                            None => self.content(store, document, record).await?,
+                            Some(_) if document.kind == Kind::Journal => continue,
+                            Some(_) => self.nothing(store, document, record).await?,
+                        };
+                        missing.insert(content);
                     }
                 }
             }

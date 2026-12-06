@@ -67,6 +67,7 @@ fn change(item: &HistoryItem, document: Option<&str>) -> String {
         Operation::Repin => "repin",
         Operation::Remove => "remove",
         Operation::Restore => "restore",
+        Operation::Erased => "erased",
     };
     let mut text = format!("entry {} · {operation}", item.seq);
     if let Some(document) = document {
@@ -85,6 +86,9 @@ fn change(item: &HistoryItem, document: Option<&str>) -> String {
     }
     if let Some(detail) = &item.detail {
         let _ = write!(text, " · {detail}");
+    }
+    if let Some(seq) = item.erased {
+        let _ = write!(text, " · content erased in entry {seq}");
     }
     text
 }
@@ -161,6 +165,20 @@ impl Markdown for ReadResponse {
         ) {
             let _ = write!(text, "\nStale references: {paths}");
         }
+        if let Some(erased) = &self.erased {
+            let _ = write!(
+                text,
+                "\n\nErased in Change Log entry {} by {} at {:.0}",
+                erased.seq, erased.by.name, erased.at
+            );
+            if let Some(reason) = &erased.reason {
+                let _ = write!(text, ": {reason}");
+            }
+            text.push_str(
+                "\nThe content of this Revision is destroyed; `history` lists the others.\n",
+            );
+            return text;
+        }
         let _ = write!(text, "\n\n---\n\n{}\n", self.body.trim_end());
         text
     }
@@ -231,6 +249,9 @@ impl Markdown for WriteResponse {
         }
         if self.removed {
             text.push_str(" · removed");
+        }
+        if let Some(erased) = self.erased {
+            let _ = write!(text, "\nErased Revision {erased}: its content is destroyed");
         }
         let _ = writeln!(text, "\nCurrent Revision: {}", self.current_revision);
         text

@@ -95,6 +95,14 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slug: Option<Slug>,
     },
+    /// The content of one Revision or Journal Entry is destroyed (ADR 0008). The entry names
+    /// it and nothing of what it said. An older binary stops here, as at any unknown operation.
+    Erased {
+        doc: DocId,
+        rev: RevId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 impl Change {
@@ -106,7 +114,8 @@ impl Change {
             | Self::SetAdrStatus { doc, .. }
             | Self::Repin { doc, .. }
             | Self::Remove { doc, .. }
-            | Self::Restore { doc, .. } => *doc,
+            | Self::Restore { doc, .. }
+            | Self::Erased { doc, .. } => *doc,
             Self::AppendJournal { journal, .. } => *journal,
         }
     }
@@ -118,7 +127,10 @@ impl Change {
                 Some(*rev)
             }
             Self::AppendJournal { entry, .. } => Some(*entry),
-            Self::SetAdrStatus { .. } | Self::Remove { .. } | Self::Restore { .. } => None,
+            Self::SetAdrStatus { .. }
+            | Self::Remove { .. }
+            | Self::Restore { .. }
+            | Self::Erased { .. } => None,
         }
     }
 }

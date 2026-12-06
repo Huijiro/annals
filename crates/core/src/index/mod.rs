@@ -2,6 +2,8 @@
 //! Index implementation and the operations layer so both can be built independently;
 //! outside Index adapters later implement the same trait.
 
+pub mod sqlite;
+
 use async_trait::async_trait;
 use jiff::Timestamp;
 

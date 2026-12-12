@@ -139,6 +139,33 @@ impl Objects {
         self.unsupported(detail)
     }
 
+    /// Writes a throwaway key twice with create-only writes: the second must be refused.
+    async fn check_create_only(&self) -> Result<()> {
+        let key = probe_key();
+        if let Err(error) = self.create(&key, Bytes::from_static(b"first")).await {
+            return Err(self.explain_create_failure(error).await);
+        }
+        let second = self
+            .store
+            .put_opts(
+                &key,
+                Bytes::from_static(b"second").into(),
+                PutMode::Create.into(),
+            )
+            .await;
+        let verdict = match second {
+            Err(object_store::Error::AlreadyExists { .. }) => Ok(()),
+            Ok(_) => Err(self.unsupported(
+                "a second create-only write replaced the first, so the condition is ignored"
+                    .to_owned(),
+            )),
+            Err(error) => Err(error.into()),
+        };
+        let cleanup = self.delete(&key).await;
+        verdict?;
+        cleanup
+    }
+
     fn unsupported(&self, detail: String) -> StoreError {
         StoreError::ConditionalWritesUnsupported {
             provider: self.provider.clone(),
@@ -157,6 +184,9 @@ impl Objects {
         if let Some(marker) = self.read_marker().await? {
             return Ok(marker);
         }
+        // A provider that ignores create-only writes would accept the marker too, and leave
+        // a Store behind that can never be used.
+        self.check_create_only().await?;
         let key = Key::from(MARKER);
         let marker = Marker {
             store_id: StoreId(Uuid::new_v4()),
@@ -275,34 +305,7 @@ impl Store for ObjectBackend {
 
     async fn probe(&self) -> Result<Capabilities> {
         self.writable()?;
-        let key = probe_key();
-        if let Err(error) = self
-            .objects
-            .create(&key, Bytes::from_static(b"first"))
-            .await
-        {
-            return Err(self.objects.explain_create_failure(error).await);
-        }
-        let second = self
-            .objects
-            .store
-            .put_opts(
-                &key,
-                Bytes::from_static(b"second").into(),
-                PutMode::Create.into(),
-            )
-            .await;
-        let verdict = match second {
-            Err(object_store::Error::AlreadyExists { .. }) => Ok(()),
-            Ok(_) => Err(self.objects.unsupported(
-                "a second create-only write replaced the first, so the condition is ignored"
-                    .to_owned(),
-            )),
-            Err(error) => Err(error.into()),
-        };
-        let cleanup = self.objects.delete(&key).await;
-        verdict?;
-        cleanup?;
+        self.objects.check_create_only().await?;
         Ok(Capabilities {
             append_atomicity: AppendAtomicity::TwoStep,
             current_view: CurrentViewSupport::ClientWrites,

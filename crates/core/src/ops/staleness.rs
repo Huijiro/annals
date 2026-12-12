@@ -103,12 +103,14 @@ pub(super) fn tracks_staleness(kind: Kind) -> bool {
     kind != Kind::Journal
 }
 
+/// A removed Document cannot be revised or repinned either, so it gets no warning.
 pub(super) fn stale_warning(
     kind: Kind,
+    removed: bool,
     document: &str,
     references: &[ReferenceOutput],
 ) -> Option<Warning> {
-    if !tracks_staleness(kind) {
+    if removed || !tracks_staleness(kind) {
         return None;
     }
     let paths = stale_paths(

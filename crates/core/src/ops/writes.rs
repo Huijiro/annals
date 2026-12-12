@@ -118,7 +118,12 @@ impl Engine {
                 Vec::new()
             }
         };
-        if let Some(warning) = stale_warning(document.kind, &name, &references) {
+        if let Some(warning) = stale_warning(
+            document.kind,
+            document.removed.is_some(),
+            &name,
+            &references,
+        ) {
             session.warn(warning);
         }
         Ok(WriteResponse {

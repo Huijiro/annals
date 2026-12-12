@@ -211,7 +211,12 @@ impl Session {
             .collect();
         let document = reading.document;
         let name = name_of(&document);
-        if let Some(warning) = stale_warning(document.kind, &name, &references) {
+        if let Some(warning) = stale_warning(
+            document.kind,
+            document.removed.is_some(),
+            &name,
+            &references,
+        ) {
             self.warn(warning);
         }
         ReadResponse {
@@ -303,9 +308,12 @@ impl Engine {
             .into_iter()
             .map(|hit| {
                 let document = format!("{}/{}", hit.kind, hit.slug);
-                if let Some(warning) =
-                    stale_warning(hit.kind, &document, &judged.references(&hit.pins))
-                {
+                if let Some(warning) = stale_warning(
+                    hit.kind,
+                    hit.removed,
+                    &document,
+                    &judged.references(&hit.pins),
+                ) {
                     session.warn(warning);
                 }
                 SearchRow {
@@ -526,9 +534,12 @@ impl Engine {
             .collect();
         let name = name_of(&document);
         let judged = Judged::new(&session.repo, &document.pins).await?;
-        if let Some(warning) =
-            stale_warning(document.kind, &name, &judged.references(&document.pins))
-        {
+        if let Some(warning) = stale_warning(
+            document.kind,
+            document.removed.is_some(),
+            &name,
+            &judged.references(&document.pins),
+        ) {
             session.warn(warning);
         }
         Ok(HistoryResponse {

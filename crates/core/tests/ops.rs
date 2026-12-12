@@ -1009,6 +1009,50 @@ async fn journal_entries_are_never_reported_stale() {
 }
 
 #[tokio::test]
+async fn removed_documents_are_never_reported_stale() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    let written = doc(&engine, "Gone", "<repo:src/auth.rs>").await;
+    world.git.write("src/auth.rs", "changed\n");
+
+    let removed = engine
+        .remove(
+            &[],
+            request(
+                json!({"document": "doc/gone", "base_revision": written.current_revision,
+                           "reason": "obsolete"}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(removed.meta.warnings.is_empty(), "{:?}", removed.meta);
+    assert_eq!(removed.references[0].staleness, Staleness::Changed);
+
+    let shown = engine
+        .read(
+            &[],
+            request(json!({"document": "doc/gone", "include_removed": true})),
+        )
+        .await
+        .unwrap();
+    assert!(shown.meta.warnings.is_empty(), "{:?}", shown.meta);
+    let found = search(&engine, json!({"query": "gone", "include_removed": true})).await;
+    assert!(found.meta.warnings.is_empty(), "{:?}", found.meta);
+    let history = engine
+        .history(&[], request(json!({"document": "doc/gone"})))
+        .await
+        .unwrap();
+    assert!(history.meta.warnings.is_empty(), "{:?}", history.meta);
+
+    // Once restored it can be revised again, so the warning comes back.
+    let restored = engine
+        .restore(&[], request(json!({"document": "doc/gone"})))
+        .await
+        .unwrap();
+    assert_eq!(codes(&restored.meta.warnings), [WarningCode::Stale]);
+}
+
+#[tokio::test]
 async fn a_brief_stays_within_its_limit() {
     let world = World::named("demo");
     let engine = world.engine();

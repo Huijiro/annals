@@ -15,6 +15,7 @@ use annals_core::store::{
 };
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use jiff::Timestamp;
 use object_store::local::LocalFileSystem;
@@ -1075,11 +1076,18 @@ async fn probe_rejects_providers_without_create_only_writes() {
         );
     }
 
-    let objects = Arc::new(FaultyStore::default());
-    objects.arm(Fault::CreateFails, u32::MAX);
-    let error = ObjectBackend::open(objects, "faulty").await.unwrap_err();
-    assert!(
-        matches!(error, StoreError::ConditionalWritesUnsupported { .. }),
-        "{error}"
-    );
+    for fault in [Fault::ConditionIgnored, Fault::CreateFails] {
+        let objects = Arc::new(FaultyStore::default());
+        objects.arm(fault, u32::MAX);
+        let error = ObjectBackend::open(objects.clone(), "faulty")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, StoreError::ConditionalWritesUnsupported { .. }),
+            "{fault:?}: {error}"
+        );
+        // Nothing is left behind, so the bucket does not look like a Store.
+        let left: Vec<_> = objects.list(None).try_collect().await.unwrap();
+        assert!(left.is_empty(), "{fault:?}: {left:?}");
+    }
 }

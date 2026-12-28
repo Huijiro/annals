@@ -7,7 +7,7 @@ use annals_git::Repo;
 
 use super::config::UserConfig;
 use super::engine::{Engine, Place, ignore_itself, place};
-use super::resolve::{Location, named, resolve};
+use super::resolve::{Location, named, resolve_to_move};
 use super::types::{Meta, MoveRequest, MoveResponse, StoreInfo};
 use super::{OpsError, Result};
 use crate::project::{Project, WriteContext};
@@ -116,12 +116,12 @@ impl Engine {
         let name = request.to.clone();
         tokio::task::spawn_blocking(move || {
             let mut config = UserConfig::load(config_path.as_deref())?;
-            let now = resolve(&config, &cwd, &roots, repo_path.as_deref())?;
+            let now = resolve_to_move(&config, &cwd, &roots, repo_path.as_deref())?;
             let wanted = place(named(&config, &cwd, repo_path.as_deref(), name.clone())?)?;
             config
                 .projects
                 .insert(now.project.to_string(), name.clone());
-            let then = resolve(&config, &cwd, &roots, repo_path.as_deref())?;
+            let then = resolve_to_move(&config, &cwd, &roots, repo_path.as_deref())?;
             let in_repo = matches!(then.store, Location::InRepo { .. });
             let target = place(then.store)?;
             // Only a Project whose id does not depend on the Store it is in can be mapped.

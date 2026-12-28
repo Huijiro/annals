@@ -72,6 +72,15 @@ impl Project {
     /// Moves the Project to the Store that `target` is open on. Running it again after an
     /// interruption carries on, whether or not the handover had happened.
     pub async fn move_to(&self, context: &WriteContext, target: &Project) -> Result<Handover> {
+        let moved = self.hand_over(context, target).await;
+        if moved.is_err() {
+            // What has been copied stays, for the next run to go on from.
+            let _ = target.store.publish().await;
+        }
+        moved
+    }
+
+    async fn hand_over(&self, context: &WriteContext, target: &Project) -> Result<Handover> {
         let to = target.store.id();
         if self.store.id() == to {
             return Err(MoveError::SameStore(to).into());
@@ -93,12 +102,17 @@ impl Project {
             if state.head().is_none() {
                 return Err(MoveError::Empty.into());
             }
+            target
+                .hold_writes(context, "moved here from another Store")
+                .await?;
             self.copy(&mut state, target, &mut copied).await?;
             let seq = state.next_seq().ok_or(ProjectError::LogFull)?;
             // Entries beyond ours mean the target is already in use, as a Project of its own.
             if target.store.entry(&self.id, seq).await?.is_some() {
                 return Err(MoveError::TargetHasProject { store: to, seq }.into());
             }
+            // Others are only sent there once everything is there.
+            target.store.publish().await?;
             let entry = Entry {
                 format: ENTRY_FORMAT,
                 seq,

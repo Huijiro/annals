@@ -15,7 +15,7 @@ A built-in way for a Store to get its credentials from a tool the user already h
 _Avoid_: provider, plugin, auth method
 
 **Store Backend**:
-The mechanism a Store is kept in: an S3-compatible bucket or a local folder in v1, and later a git repo or the hosted Store.
+The mechanism a Store is kept in: an S3-compatible bucket, a local folder or a branch of a git repository, and later the hosted Store.
 _Avoid_: driver, provider (that is the S3 vendor), adapter
 
 **In-repo Store**:
@@ -53,7 +53,7 @@ The unit of memory scoped to one repository, named by a readable Project id from
 _Avoid_: repo (when meaning the memory namespace), workspace, space
 
 **Project Config**:
-The committed file in a repository that names its Project id, and nothing else: no Store, endpoint or credentials.
+The committed file in a repository that names its Project id. It may also say that the Project needs a shared Store, but never which one: no address, endpoint or credentials.
 _Avoid_: repo config, settings
 
 **User Config**:
@@ -97,7 +97,7 @@ A link in a Document's body to a file or directory in its own Project's reposito
 _Avoid_: link, file ref, citation
 
 **Pin**:
-What a Repo Reference was checked against when its Revision was written: the content hash of the path, with HEAD and a dirty flag as context. Pins belong to the Revision Envelope.
+What a Repo Reference was checked against when its Revision was written: the content hash of the path, and of the lines or section the reference names, with HEAD and a dirty flag as context. Pins belong to the Revision Envelope.
 _Avoid_: snapshot, anchor
 
 **Staleness**:

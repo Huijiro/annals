@@ -390,6 +390,28 @@ fn a_read_only_server_offers_and_allows_only_reads() {
 }
 
 #[test]
+fn a_new_server_says_that_the_store_has_disappeared() {
+    let world = World::new();
+    let mut client = world.serve(&world.repo(), &[], None);
+    client.ok(
+        "create",
+        json!({"kind": "doc", "title": "Auth", "body": BODY}),
+    );
+    client.close();
+    std::fs::remove_dir_all(world.repo().join(".annals")).unwrap();
+
+    let mut client = world.serve(&world.repo(), &["--read-only"], None);
+    let gone = client.refused("brief", json!({}));
+    assert!(gone.contains("has disappeared"), "{gone}");
+    client.close();
+
+    let mut client = world.serve(&world.repo(), &[], None);
+    let brief = client.ok("brief", json!({}));
+    assert_eq!(brief["warnings"][0]["code"], "store_disappeared", "{brief}");
+    client.close();
+}
+
+#[test]
 fn the_clients_roots_say_which_repository_is_meant() {
     let world = World::new();
     let mut client = world.serve(&world.outside(), &[], Some(vec![world.repo()]));

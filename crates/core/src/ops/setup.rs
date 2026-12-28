@@ -20,7 +20,7 @@ impl Engine {
         let today = remote
             .as_deref()
             .and_then(|remote| ProjectId::new(remote).ok());
-        match locate(&config, &repo, today) {
+        match locate(&config, &repo, today, false) {
             Ok((id, location)) => {
                 if self.first_entry(&id, location).await?.1.is_some() {
                     return Ok(id);
@@ -41,11 +41,11 @@ impl Engine {
         }
     }
 
-    /// Fails when `id` already holds another repository's memory. Returns the URL of the
-    /// Store the Project will live in.
-    pub async fn check_project_id(&self, id: &ProjectId) -> Result<String> {
+    /// Fails when `id` already holds another repository's memory, or when it needs a Store and
+    /// none is configured. Returns the URL of the Store the Project will live in.
+    pub async fn check_project_id(&self, id: &ProjectId, required: bool) -> Result<String> {
         let (config, repo) = self.checkout().await?;
-        let (_, location) = locate(&config, &repo, Some(id.clone()))?;
+        let (_, location) = locate(&config, &repo, Some(id.clone()), required)?;
         // An In-repo Store holds this repository's one Project, whatever it is called.
         let in_repo = matches!(location, Location::InRepo { .. });
         let (url, first) = self.first_entry(id, location).await?;
@@ -59,6 +59,12 @@ impl Engine {
             }
             _ => Ok(url),
         }
+    }
+
+    /// Fails when the User Config names no Store for the Project.
+    pub async fn require_store(&self, id: &ProjectId) -> Result<()> {
+        let (config, repo) = self.checkout().await?;
+        locate(&config, &repo, Some(id.clone()), true).map(|_| ())
     }
 
     async fn checkout(&self) -> Result<(UserConfig, Repo)> {

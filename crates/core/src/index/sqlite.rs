@@ -34,7 +34,10 @@ use rusqlite::{
 };
 use ulid::Ulid;
 
-use super::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery};
+use super::{
+    CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery, identifier_words,
+    words_of_identifiers,
+};
 use crate::change::Change;
 use crate::document::{AdrStatus, Kind, Slug};
 use crate::reference::Pin;
@@ -43,7 +46,7 @@ use crate::state::{Document, ProjectState};
 use crate::store::{DocId, Entry, ProjectId, RevId, Seq, Store, StoreError, StoreId};
 
 /// Raise it whenever the tables or what goes into them change; older Indexes are then rebuilt.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const BATCH: NonZeroUsize = NonZeroUsize::MIN.saturating_add(999);
 const CONCURRENT_READS: usize = 16;
@@ -55,7 +58,8 @@ const RETRY_PAUSE: Duration = Duration::from_millis(20);
 const SNIPPET_CHARS: usize = 200;
 
 // `hits.rev = docs.rev` picks out a Document's current Revision; for a Journal, its latest
-// Entry. The rowid of a hit is also the rowid of its text in `search`.
+// Entry. The rowid of a hit is also the rowid of its text in `search`, whose `words` are those
+// that the identifiers in the body are made of.
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 INSERT INTO meta (key, value) VALUES ('cursor', 0);
@@ -88,8 +92,8 @@ CREATE TABLE refs (
 ) WITHOUT ROWID;
 CREATE INDEX refs_hit ON refs (hit);
 CREATE VIRTUAL TABLE search USING fts5 (
-    title, names, body,
-    tokenize = \"unicode61 remove_diacritics 2 tokenchars '_'\"
+    title, names, body, words,
+    tokenize = \"porter unicode61 remove_diacritics 2 tokenchars '_'\"
 );
 ";
 
@@ -798,12 +802,14 @@ fn apply_doc(
     Ok(())
 }
 
-/// The searchable Slugs and tags of a hit.
+/// The searchable Slugs and tags of a hit, and the words of identifiers in its title.
 fn names(update: &DocUpdate, tags: &[String]) -> String {
+    let title = words_of_identifiers(&update.title);
     std::iter::once(&update.slug)
         .chain(&update.aliases)
         .map(Slug::as_str)
         .chain(tags.iter().map(String::as_str))
+        .chain([title.as_str()])
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -828,12 +834,15 @@ fn insert_hit(
         ])?;
     let id = transaction.last_insert_rowid();
     transaction
-        .prepare_cached("INSERT INTO search (rowid, title, names, body) VALUES (?1, ?2, ?3, ?4)")?
+        .prepare_cached(
+            "INSERT INTO search (rowid, title, names, body, words) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
         .execute(params![
             id,
             update.title,
             names(update, &hit.tags),
-            hit.body
+            hit.body,
+            words_of_identifiers(&hit.body),
         ])?;
     let mut reference =
         transaction.prepare_cached("INSERT OR IGNORE INTO refs (path, hit) VALUES (?1, ?2)")?;
@@ -881,7 +890,7 @@ fn erase_hit(
     } else {
         &[
             "DELETE FROM refs WHERE hit = ?1",
-            "UPDATE search SET body = '' WHERE rowid = ?1",
+            "UPDATE search SET body = '', words = '' WHERE rowid = ?1",
             "UPDATE hits SET pins = '[]' WHERE id = ?1",
         ]
     };
@@ -973,32 +982,91 @@ fn doc_id(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DocId> {
     parsed(row, index, |text| Ulid::from_string(text).map(DocId))
 }
 
-/// Turns what a user typed into an FTS5 query for all of its words. Each is quoted, so that
-/// nothing in it is read as query syntax; one with inner punctuation, such as a path, becomes
-/// a phrase. `None` when there is no word to look for.
-fn match_expression(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split(|c: char| c.is_whitespace() || c.is_control())
+fn quoted(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
+/// Turns what a user typed into FTS5 terms. Each is quoted, so that nothing in it is read as
+/// query syntax; one with inner punctuation, such as a path, becomes a phrase. An identifier
+/// is also found where its words are written apart.
+fn terms(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
         // A term the tokenizer finds nothing in would make an empty phrase.
         .filter(|term| term.chars().any(|c| c.is_alphanumeric() || c == '_'))
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
+        .map(|term| {
+            let is_identifier = term.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let words = if is_identifier {
+                identifier_words(term)
+            } else {
+                Vec::new()
+            };
+            if words.is_empty() {
+                return quoted(term);
+            }
+            let words: Vec<String> = words.into_iter().map(quoted).collect();
+            format!("({} OR ({}))", quoted(term), words.join(" AND "))
+        })
+        .collect()
 }
 
-fn page_cursor(as_of: u64, offset: usize) -> String {
-    format!("{as_of}:{offset}")
+/// Whether a hit has to hold every word, or any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Words {
+    All,
+    Any,
 }
 
-fn page_offset(cursor: &str, as_of: u64) -> Result<usize, IndexError> {
-    let (made_at, offset) = cursor
+impl Words {
+    fn join(self, terms: &[String]) -> String {
+        match self {
+            Self::All => terms.join(" AND "),
+            Self::Any => {
+                // Words of the question itself would bring in everything.
+                let telling: Vec<&str> = terms
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|term| {
+                        !FILLER.contains(&term.trim_matches('"').to_lowercase().as_str())
+                    })
+                    .collect();
+                if telling.is_empty() {
+                    terms.join(" OR ")
+                } else {
+                    telling.join(" OR ")
+                }
+            }
+        }
+    }
+}
+
+const ANY: &str = ":any";
+
+/// Words that say nothing about what is looked for.
+const FILLER: [&str; 48] = [
+    "a", "about", "an", "and", "any", "are", "as", "at", "be", "been", "by", "can", "did", "do",
+    "does", "for", "from", "has", "have", "how", "i", "in", "is", "it", "of", "on", "or", "our",
+    "should", "so", "that", "the", "there", "this", "to", "us", "was", "we", "were", "what",
+    "when", "where", "which", "who", "why", "will", "with", "you",
+];
+
+fn page_cursor(as_of: u64, offset: usize, words: Words) -> String {
+    let any = if words == Words::Any { ANY } else { "" };
+    format!("{as_of}:{offset}{any}")
+}
+
+fn page_offset(cursor: &str, as_of: u64) -> Result<(usize, Words), IndexError> {
+    let (place, words) = match cursor.strip_suffix(ANY) {
+        Some(place) => (place, Words::Any),
+        None => (cursor, Words::All),
+    };
+    let (made_at, offset) = place
         .split_once(':')
         .and_then(|(made_at, offset)| {
             Some((made_at.parse::<u64>().ok()?, offset.parse::<usize>().ok()?))
         })
         .ok_or_else(|| IndexError::InvalidQuery(format!("{cursor:?} is not a search cursor")))?;
     if made_at == as_of {
-        Ok(offset)
+        Ok((offset, words))
     } else {
         Err(IndexError::InvalidQuery(format!(
             "the cursor is from when the Index was as of entry {made_at}, and it is now as of \
@@ -1030,26 +1098,51 @@ fn search(connection: &mut Connection, query: &SearchQuery) -> Result<SearchPage
         return Err(IndexError::InvalidQuery("the limit must be at least 1".to_owned()).into());
     }
     let text = query.text.as_deref().filter(|text| !text.trim().is_empty());
-    let expression = text.and_then(match_expression);
+    let terms = text.map(terms).unwrap_or_default();
 
     // One read transaction, so that the hits are the ones "as of" the cursor.
     let transaction = connection.transaction()?;
     let as_of = read_cursor(&transaction)?;
-    let offset = match &query.cursor {
+    let (offset, words) = match &query.cursor {
         Some(cursor) => page_offset(cursor, as_of)?,
-        None => 0,
+        None => (0, Words::All),
     };
     let mut page = SearchPage {
         hits: Vec::new(),
         next_cursor: None,
         as_of: seq_of(as_of),
         may_be_behind: false,
+        partial: false,
     };
     // Text without a single word in it matches nothing, rather than listing everything.
-    if text.is_some() && expression.is_none() {
+    if text.is_some() && terms.is_empty() {
         return Ok(page);
     }
 
+    let expression = (!terms.is_empty()).then(|| words.join(&terms));
+    let mut used = words;
+    page.hits = hits(&transaction, query, expression.as_deref(), offset)?;
+    // A question in plain words seldom has all of them in one place.
+    if page.hits.is_empty() && query.cursor.is_none() && terms.len() > 1 {
+        used = Words::Any;
+        page.hits = hits(&transaction, query, Some(&used.join(&terms)), offset)?;
+    }
+    page.partial = used == Words::Any && !page.hits.is_empty();
+    if page.hits.len() > query.limit {
+        page.hits.truncate(query.limit);
+        let next = offset.saturating_add(query.limit);
+        page.next_cursor = Some(page_cursor(as_of, next, used));
+    }
+    Ok(page)
+}
+
+/// The hits from `offset` on, one more than the limit if there are as many.
+fn hits(
+    transaction: &Transaction<'_>,
+    query: &SearchQuery,
+    expression: Option<&str>,
+    offset: usize,
+) -> Result<Vec<SearchHit>, Failure> {
     let kinds: Vec<&str> = query.kinds.iter().map(|kind| kind.as_str()).collect();
     let statuses: Vec<&str> = query.adr_statuses.iter().map(|s| s.as_str()).collect();
     let kinds = json(&kinds)?;
@@ -1088,7 +1181,7 @@ fn search(connection: &mut Connection, query: &SearchQuery) -> Result<SearchPage
                  JOIN hits h ON h.id = search.rowid
                  JOIN docs d ON d.doc = h.doc
                  WHERE search MATCH :match AND {FILTERS}
-                 ORDER BY bm25(search, 5.0, 3.0, 1.0), h.at DESC, d.doc, h.rev DESC
+                 ORDER BY bm25(search, 5.0, 3.0, 1.0, 1.0), h.at DESC, d.doc, h.rev DESC
                  LIMIT :limit OFFSET :offset"
             )
         }
@@ -1104,20 +1197,16 @@ fn search(connection: &mut Connection, query: &SearchQuery) -> Result<SearchPage
             chars = SNIPPET_CHARS * 2
         ),
     };
-    page.hits = transaction
+    let mut hits: Vec<SearchHit> = transaction
         .prepare_cached(&sql)?
         .query_map(values.as_slice(), search_hit)?
         .collect::<rusqlite::Result<_>>()?;
-    if page.hits.len() > query.limit {
-        page.hits.truncate(query.limit);
-        page.next_cursor = Some(page_cursor(as_of, offset.saturating_add(query.limit)));
-    }
     if expression.is_none() {
-        for hit in &mut page.hits {
+        for hit in &mut hits {
             hit.snippet = opening(&hit.snippet);
         }
     }
-    Ok(page)
+    Ok(hits)
 }
 
 /// A row of [`COLUMNS`] followed by the snippet.
@@ -1202,16 +1291,25 @@ mod tests {
 
     #[test]
     fn user_text_becomes_quoted_words() {
-        let expression = |text| match_expression(text);
+        let expression = |text| Words::All.join(&terms(text));
         assert_eq!(
-            expression("  verify_token src/auth.rs ").as_deref(),
-            Some(r#""verify_token" "src/auth.rs""#)
+            expression("  verify src/auth.rs "),
+            r#""verify" AND "src/auth.rs""#
         );
         assert_eq!(
-            expression(r#"say "hi" - NOT title:x* \0"#).as_deref(),
-            Some(r#""say" """hi""" "NOT" "title:x*" "\0""#)
+            expression(r#"say "hi" - NOT title:x* \0"#),
+            r#""say" AND """hi""" AND "NOT" AND "title:x*" AND "\0""#
         );
-        assert_eq!(expression("-> :: \""), None);
+        assert_eq!(
+            expression("the userId"),
+            r#""the" AND ("userId" OR ("user" AND "Id"))"#
+        );
+        assert_eq!(terms("-> :: \""), [""; 0]);
+        assert_eq!(
+            Words::Any.join(&terms("Why did we choose Effect")),
+            r#""choose" OR "Effect""#
+        );
+        assert_eq!(Words::Any.join(&terms("to be")), r#""to" OR "be""#);
     }
 
     #[test]

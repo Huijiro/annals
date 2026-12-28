@@ -52,6 +52,9 @@ pub(super) struct Stated {
     pub unknown: Option<String>,
     pub supersedes: Vec<Mention>,
     pub superseded_by: Vec<Mention>,
+    /// What it says about ADRs that replace each other only in part, as written. Both still
+    /// hold, so neither is recorded as superseded.
+    pub partial: Vec<String>,
 }
 
 /// Another ADR, as one names it.
@@ -362,6 +365,35 @@ fn mentions(source: &str, text: &str, links: &[&Link], offset: usize) -> Vec<Men
         .collect()
 }
 
+/// Where a word saying "in part" starts, if `text` ends with one.
+fn part_before(text: &str) -> Option<usize> {
+    let trimmed = text.trim_end();
+    ["partially", "partly", "in part"]
+        .iter()
+        .find_map(|word| trimmed.strip_suffix(word))
+        .filter(|rest| !rest.ends_with(char::is_alphanumeric))
+        .map(str::len)
+}
+
+/// Whether a relation holds only in part, going by the rest of its sentence.
+fn part_after(text: &str) -> bool {
+    let sentence = [". ", ": ", ";"]
+        .iter()
+        .filter_map(|end| text.find(end))
+        .min()
+        .map_or(text, |end| &text[..end]);
+    let words: Vec<&str> = sentence
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words
+        .iter()
+        .any(|word| matches!(*word, "partially" | "partly"))
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, ["in", "part"] | ["part" | "parts", "of"]))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Relation {
     Supersedes,
@@ -409,7 +441,22 @@ impl Stated {
             .collect();
         relations.sort_unstable();
 
-        let head = &lower[..relations.first().copied().unwrap_or(lower.len())];
+        // A link's text and destination are not what the line says about it.
+        let prose: String = lower
+            .char_indices()
+            .map(|(at, c)| if linked(at) { '_' } else { c })
+            .collect();
+        let masked = prose.len() == lower.len();
+        let said = if masked { &prose } else { &lower };
+        let starts: Vec<(usize, Option<usize>)> = relations
+            .iter()
+            .map(|&start| (start, part_before(&said[..start])))
+            .collect();
+
+        let first = starts
+            .first()
+            .map_or(lower.len(), |(start, part)| part.unwrap_or(*start));
+        let head = &lower[..first];
         let word = head
             .split(|c: char| !c.is_alphabetic())
             .find(|word| !word.is_empty());
@@ -430,8 +477,10 @@ impl Stated {
             None => {}
         }
 
-        for (index, &start) in relations.iter().enumerate() {
-            let end = relations.get(index + 1).copied().unwrap_or(line.len());
+        for (index, &(start, part)) in starts.iter().enumerate() {
+            let end = starts
+                .get(index + 1)
+                .map_or(line.len(), |(start, part)| part.unwrap_or(*start));
             // Both spellings are as long as each other.
             let after = &lower[start + "supersede".len()..end];
             let relation = match after.chars().next() {
@@ -439,6 +488,14 @@ impl Stated {
                 Some('d') => Relation::SupersededBy,
                 _ => continue,
             };
+            if part.is_some() || part_after(&said[start..end]) {
+                self.partial.push(trimmed.to_owned());
+                // What is replaced in part had been accepted, and still is.
+                if relation == Relation::SupersededBy {
+                    self.status.get_or_insert(AdrStatus::Accepted);
+                }
+                continue;
+            }
             let within: Vec<&Link> = links
                 .iter()
                 .copied()
@@ -458,7 +515,12 @@ impl Stated {
         links: &[&Link],
         offset: usize,
     ) {
-        if !value.trim().is_empty() {
+        if value.trim().is_empty() {
+            return;
+        }
+        if part_after(&value.to_ascii_lowercase()) {
+            self.partial.push(value.trim().to_owned());
+        } else {
             self.relate(relation, mentions(source, value, links, offset));
         }
     }
@@ -648,6 +710,13 @@ pub(super) fn draft(path: &str, text: &str, forced: Option<Kind>) -> Result<Draf
     if kind == Kind::Adr {
         read_front(path, &mut front, &mut stated, &mut date);
         read_body(path, rest, &headings, preamble, &mut stated, &mut date);
+        stated.partial.dedup();
+        notes.extend(stated.partial.iter().map(|said| {
+            format!(
+                "it says {said:?}. Neither ADR is recorded as superseded, since both still hold \
+                 in part"
+            )
+        }));
     }
 
     let stem = file_stem(path);
@@ -808,6 +877,43 @@ mod tests {
             [Named::Number(1), Named::Number(5)]
         );
         assert!(!found.stated.superseded);
+    }
+
+    #[test]
+    fn a_record_replaced_in_part_still_holds() {
+        for status in [
+            "Accepted (2026-01-02). **Partially superseded 2026-02-03** by [`0002-b.md`](0002-b.md): \
+             the key is new.",
+            "Partly superseded by ADR-0002",
+            "Superseded in part by ADR-0002",
+            "Supersedes ADR-0002 (partially)",
+            "Accepted, supersedes parts of ADR-0002",
+        ] {
+            let found = read(
+                "docs/adr/0001-a.md",
+                &format!("# A\n\n**Status:** {status}\n"),
+            );
+            let stated = &found.stated;
+            assert!(!stated.superseded, "{status}");
+            assert_eq!(stated.supersedes, [], "{status}");
+            assert_eq!(stated.superseded_by, [], "{status}");
+            assert_eq!(found.notes.len(), 1, "{status}: {:?}", found.notes);
+            if !status.starts_with("Supersedes") {
+                assert_eq!(stated.status, Some(AdrStatus::Accepted), "{status}");
+            }
+        }
+        // Each relation is judged by its own words.
+        let mixed = read(
+            "docs/adr/0003-c.md",
+            "# C\n\n## Status\n\nSupersedes ADR-0001. Partially superseded by ADR-0004\n",
+        );
+        assert_eq!(mentioned(&mixed.stated.supersedes), [Named::Number(1)]);
+        assert!(!mixed.stated.superseded);
+        let titled = read(
+            "docs/adr/0005-e.md",
+            "# E\n\n## Status\n\nSuperseded by [Partially apply](0006-partially-apply.md)\n",
+        );
+        assert!(titled.stated.superseded);
     }
 
     #[test]

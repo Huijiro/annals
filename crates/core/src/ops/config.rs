@@ -120,13 +120,29 @@ fn config_path(xdg: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> 
     Some(base.join("annals").join("config.toml"))
 }
 
-/// The Project Config holds identity only, so anything else in it is a mistake.
+/// Whether a Project may be kept in the In-repo Store of whoever has configured no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorePolicy {
+    /// It may not: without a Store in the User Config, every operation fails.
+    Required,
+}
+
+/// The Project Config holds identity, and whether that identity needs a shared Store. Where
+/// the Store is stays out of it, so anything else in it is a mistake.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     pub project: ProjectId,
     /// A display name.
     pub name: Option<String>,
+    pub store: Option<StorePolicy>,
+}
+
+impl ProjectConfig {
+    pub fn requires_store(&self) -> bool {
+        self.store == Some(StorePolicy::Required)
+    }
 }
 
 impl ProjectConfig {
@@ -241,6 +257,10 @@ mod tests {
     fn the_project_config_holds_identity_only() {
         let named: ProjectConfig = toml::from_str("project = \"demo\"\nname = \"Demo\"").unwrap();
         assert_eq!(named.project.as_str(), "demo");
+        assert!(!named.requires_store());
+        let strict: ProjectConfig =
+            toml::from_str("project = \"demo\"\nstore = \"required\"").unwrap();
+        assert!(strict.requires_store());
         for bad in [
             "",
             "project = \"Not A Slug\"",

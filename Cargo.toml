@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/git", "crates/core", "crates/cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -13,8 +13,8 @@ keywords = ["mcp", "agents", "adr", "documentation", "s3"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-annals-git = { path = "crates/git", version = "0.1.0" }
-annals-core = { path = "crates/core", version = "0.1.0" }
+annals-git = { path = "crates/git", version = "0.2.0" }
+annals-core = { path = "crates/core", version = "0.2.0" }
 anyhow = "1.0.105"
 async-trait = "0.1"
 bytes = "1"
@@ -27,6 +27,8 @@ libc = "0.2.191"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "serde"] }
 object_store = { version = "0.14.2", default-features = false, features = ["aws", "fs"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Secret patterns, including the ones a repository gives gitleaks. Never backtracks.
+regex = "1.12"
 # The Cloudflare API. Already built for `object_store`, with the same TLS stack.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }

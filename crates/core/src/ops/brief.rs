@@ -13,12 +13,14 @@ use super::staleness::{Judged, stale_paths, tracks_staleness};
 use super::types::{BriefRequest, BriefResponse, Counts, Warning, WarningCode};
 use crate::document::{AdrStatus, DocRef, Kind, slugify};
 use crate::skill;
-use crate::state::{Document, ProjectState};
+use crate::state::{Document, ProjectState, RevisionRecord};
 
 /// The most Markdown a Brief holds, in bytes.
 pub const BRIEF_LIMIT: usize = 2048;
 const LINE_LIMIT: usize = 160;
 const RECENT_ENTRIES: usize = 5;
+/// Other Journals whose latest Entry is shown.
+const OTHER_JOURNALS: usize = 5;
 /// Room kept in each section for the line saying how much was left out.
 const OVERFLOW_ROOM: usize = 80;
 const FOOTER: &str = "\nUse `search` to find Documents and `read` to open one.\n";
@@ -78,6 +80,37 @@ impl Engine {
             });
         }
 
+        // What happened on other branches, which a session that starts a new one knows nothing of.
+        let mut others: Vec<(&Document, &RevisionRecord)> = live
+            .iter()
+            .filter(|document| document.kind == Kind::Journal)
+            .filter(|document| journal.is_none_or(|journal| journal.id != document.id))
+            .filter_map(|document| {
+                let mut newest = document.revisions.iter().rev();
+                Some((*document, newest.find(|record| record.erased.is_none())?))
+            })
+            .collect();
+        others.sort_by_key(|(_, record)| Reverse(record.seq));
+        let mut lines = Vec::new();
+        for (document, record) in others.into_iter().take(OTHER_JOURNALS) {
+            let entry = session
+                .handle
+                .project
+                .read_synced(&DocRef::Id(document.id), Some(record.rev), None)
+                .await?;
+            lines.push(format!(
+                "- {} {}: {}",
+                entry.envelope.at.strftime("%Y-%m-%d"),
+                name_of(document),
+                title_line(&entry.body)
+            ));
+        }
+        sections.push(Section {
+            heading: "## Latest in other Journals".to_owned(),
+            lines,
+            rest: "`search` with kinds [\"journal\"]",
+        });
+
         let mut accepted: Vec<&&Document> = live
             .iter()
             .filter(|document| {
@@ -104,7 +137,7 @@ impl Engine {
                 let paths = stale_paths(
                     references
                         .iter()
-                        .map(|reference| (reference.path.as_str(), &reference.staleness)),
+                        .map(|reference| (reference.label(), &reference.staleness)),
                 )?;
                 Some(format!("- {}: {paths}", name_of(document)))
             })

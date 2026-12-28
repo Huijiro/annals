@@ -76,6 +76,8 @@ impl World {
             index: index(),
             sync_interval: Duration::ZERO,
             sweep_stamps: Some(self.home.path().join("sweep")),
+            seen: Some(self.home.path().join("seen")),
+            mirrors: Some(self.home.path().join("git")),
             skill_version: None,
         }
     }
@@ -1899,6 +1901,83 @@ async fn a_store_that_disappears_is_reported() {
 }
 
 #[tokio::test]
+async fn a_store_that_disappears_between_runs_is_reported_until_the_first_write() {
+    let world = World::named("demo");
+    let before = doc(&world.engine(), "A", "x").await;
+    assert!(before.meta.warnings.is_empty());
+    let reopened = search(&world.engine(), json!({})).await;
+    assert!(reopened.meta.warnings.is_empty());
+
+    fs::remove_dir_all(world.store()).unwrap();
+    let error = world
+        .read_only()
+        .search(&[], request(json!({})))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, OpsError::StoreGone { id, .. } if *id == before.meta.store.id),
+        "{error}"
+    );
+    assert!(!world.store().exists());
+
+    // Reading does not settle it, so each new run says it again, once.
+    for _ in 0..2 {
+        let engine = world.engine();
+        let after = search(&engine, json!({})).await;
+        assert_eq!(codes(&after.meta.warnings), [WarningCode::StoreDisappeared]);
+        assert!(
+            after.meta.warnings[0]
+                .message
+                .contains(&before.meta.store.id)
+        );
+        assert!(search(&engine, json!({})).await.meta.warnings.is_empty());
+    }
+    let written = doc(&world.engine(), "B", "y").await;
+    assert_eq!(
+        codes(&written.meta.warnings),
+        [WarningCode::StoreDisappeared]
+    );
+    let settled = search(&world.engine(), json!({})).await;
+    assert!(settled.meta.warnings.is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_store_is_not_reported() {
+    let world = World::named("demo");
+    doc(&world.engine(), "A", "x").await;
+    let backup = world.home.path().join("backup");
+    fs::rename(world.store(), &backup).unwrap();
+    let gone = search(&world.engine(), json!({})).await;
+    assert_eq!(codes(&gone.meta.warnings), [WarningCode::StoreDisappeared]);
+    fs::remove_dir_all(world.store()).unwrap();
+    fs::rename(&backup, world.store()).unwrap();
+    let back = search(&world.engine(), json!({})).await;
+    assert!(back.meta.warnings.is_empty());
+    assert_eq!(back.results.len(), 1);
+}
+
+#[tokio::test]
+async fn another_store_or_checkout_is_not_a_disappearance() {
+    let world = World::named("demo");
+    doc(&world.engine(), "A", "x").await;
+
+    // Another clone has an In-repo Store of its own.
+    let clone = GitRepo::new();
+    clone.write(".annals.toml", "project = \"demo\"\n");
+    let elsewhere = search(&Engine::new(world.settings(&clone.path)), json!({})).await;
+    assert!(elsewhere.meta.warnings.is_empty());
+
+    // So has a Project that the User Config now maps to a Store it was never in.
+    let shared = world.home.path().join("shared");
+    world.user_config(&format!(
+        "default_store = \"s\"\n[stores.s]\nurl = \"file://{}\"\n",
+        shared.display()
+    ));
+    let switched = search(&world.engine(), json!({})).await;
+    assert!(switched.meta.warnings.is_empty());
+}
+
+#[tokio::test]
 async fn documents_are_resources() {
     let world = World::new();
     world
@@ -1944,4 +2023,119 @@ async fn documents_are_resources() {
         .read_resource(&roots, "annals://second/doc/b")
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_brief_tells_what_happened_in_other_journals() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    for (journal, body) in [
+        ("billing", "Old news"),
+        ("billing", "Invoices are sent twice"),
+    ] {
+        engine
+            .append_journal(&[], request(json!({"journal": journal, "body": body})))
+            .await
+            .unwrap();
+    }
+    engine
+        .append_journal(&[], request(json!({"body": "On this branch"})))
+        .await
+        .unwrap();
+    let brief = engine.brief(&[], request(json!({}))).await.unwrap().brief;
+    let (_, others) = brief.split_once("## Latest in other Journals").unwrap();
+    assert!(
+        others.contains("journal/billing: Invoices are sent twice"),
+        "{brief}"
+    );
+    assert!(!brief.contains("Old news"), "{brief}");
+    assert_eq!(brief.matches("On this branch").count(), 1, "{brief}");
+}
+
+#[tokio::test]
+async fn secrets_are_refused_and_never_repeated() {
+    let world = World::named("demo");
+    world.git.write(
+        ".gitleaks.toml",
+        "[[rules]]\nid = \"device-token\"\nregex = \'\'\'\\bdev_[a-z0-9]{12}\\b\'\'\'\n",
+    );
+    let engine = world.engine();
+    let token = "dev_a1b2c3d4e5f6";
+    let written = doc(&engine, "Tokens", "Kept in the vault.\n").await;
+    let base = written.current_revision;
+    let refusals = [
+        engine
+            .create(
+                &[],
+                request(json!({"kind": "doc", "title": "A", "body": format!("one\n{token}\n")})),
+            )
+            .await,
+        engine
+            .create(
+                &[],
+                request(json!({"kind": "doc", "title": format!("A {token}"), "body": "x"})),
+            )
+            .await,
+        engine
+            .append_journal(&[], request(json!({"body": format!("Used {token}")})))
+            .await,
+        engine
+            .revise(
+                &[],
+                request(json!({
+                    "document": "doc/tokens",
+                    "base_revision": base,
+                    "edits": [{"op": "replace", "find": "the vault", "replace": token}],
+                })),
+            )
+            .await,
+        engine
+            .remove(
+                &[],
+                request(json!({"document": "doc/tokens", "base_revision": base, "reason": token})),
+            )
+            .await,
+    ];
+    for refused in refusals {
+        let error = refused.unwrap_err();
+        assert!(matches!(error, OpsError::Secret { .. }), "{error}");
+        let said = error.to_string();
+        assert!(
+            said.contains("device-token") && !said.contains(token),
+            "{said}"
+        );
+    }
+    let log = engine.log(&[], request(json!({}))).await.unwrap();
+    assert_eq!(log.changes.len(), 1, "nothing else was written");
+
+    let allowed = format!("An example: {token} <!-- gitleaks:allow -->");
+    engine
+        .append_journal(&[], request(json!({"body": allowed})))
+        .await
+        .unwrap();
+
+    world.git.write(
+        ".gitleaks.toml",
+        "[[rules]]\nid = \"x\"\nregex = \"(?!a)\"\n",
+    );
+    let warned = doc(&engine, "Other", "x").await;
+    assert!(codes(&warned.meta.warnings).contains(&WarningCode::SecretRules));
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_whole_says_that_it_is_partial() {
+    let world = World::named("demo");
+    let engine = world.engine();
+    doc(&engine, "Choosing Effect", "For its typed errors.").await;
+    let search = async |query: &str| {
+        engine
+            .search(&[], request(json!({"query": query})))
+            .await
+            .unwrap()
+    };
+    let whole = search("effect errors").await;
+    assert!(whole.meta.warnings.is_empty());
+    let partial = search("why did we choose Effect").await;
+    assert_eq!(partial.results.len(), 1);
+    assert_eq!(codes(&partial.meta.warnings), [WarningCode::PartialMatch]);
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use annals_core::reference::{Pin, PinTarget, Staleness, pin, repo_references, staleness};
 use common::GitRepo;
 
-const BODY: &str = "[auth](repo:src/auth.rs#L1) [nested](repo:src/nested/) <repo:absent.rs> \
+const BODY: &str = "[auth](repo:src/auth.rs) [nested](repo:src/nested/) <repo:absent.rs> \
                     <repo:src/auth.rs#login>";
 
 fn pins(fixture: &GitRepo) -> Vec<Pin> {
@@ -35,6 +35,7 @@ fn a_pin_records_what_is_on_disk() {
             hash: Some(fixture.git(&["rev-parse", "HEAD:src/auth.rs"])),
             head: Some(head.clone()),
             dirty: false,
+            part: None,
         }
     );
     assert_eq!(dir.target, PinTarget::Dir);
@@ -111,4 +112,50 @@ fn a_file_replaced_by_a_directory_has_changed() {
     fs::remove_file(fixture.full("src/auth.rs")).unwrap();
     fixture.write("src/auth.rs/mod.rs", "// split\n");
     assert_eq!(state(&fixture, &file), Staleness::Changed);
+}
+
+#[test]
+fn a_reference_to_part_of_a_file_is_judged_by_that_part() {
+    let fixture = GitRepo::new();
+    fixture.write("src/auth.rs", "use a;\n\nfn login() {\n    check();\n}\n");
+    fixture.write(
+        "docs/guide.md",
+        "# Guide\n\n## Login\nas it is\n\n## Other\nx\n",
+    );
+    let body = "[lines](repo:src/auth.rs#L3-5) [section](repo:docs/guide.md#login) \
+                [file](repo:src/auth.rs) [name](repo:src/auth.rs#login) \
+                [beyond](repo:src/auth.rs#L90)";
+    let pins = pin(&fixture.repo(), &repo_references(body).unwrap()).unwrap();
+    let labels: Vec<String> = pins.iter().map(Pin::label).collect();
+    assert_eq!(
+        labels,
+        ["src/auth.rs#L3-5", "docs/guide.md#login", "src/auth.rs"],
+        "what cannot be narrowed is judged by the whole file"
+    );
+    let states = || -> Vec<Staleness> { pins.iter().map(|pin| state(&fixture, pin)).collect() };
+    assert_eq!(
+        states(),
+        [Staleness::Fresh, Staleness::Fresh, Staleness::Fresh]
+    );
+
+    // Edits elsewhere, which move the lines too.
+    fixture.write(
+        "src/auth.rs",
+        "use a;\nuse b;\n\nfn new() {}\n\nfn login() {\n    check();\n}\n",
+    );
+    fixture.write(
+        "docs/guide.md",
+        "# Guide\nnew\n\n## Login\nas it is\n\n## Other\ny\n",
+    );
+    assert_eq!(
+        states(),
+        [Staleness::Fresh, Staleness::Fresh, Staleness::Changed]
+    );
+
+    fixture.write("src/auth.rs", "fn login() {\n    check_twice();\n}\n");
+    fixture.write("docs/guide.md", "# Guide\n\n## Login\nas it is\nand more\n");
+    assert_eq!(states(), [const { Staleness::Changed }; 3]);
+
+    fixture.write("docs/guide.md", "# Guide\n");
+    assert_eq!(state(&fixture, &pins[1]), Staleness::Changed);
 }

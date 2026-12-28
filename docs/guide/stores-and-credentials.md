@@ -1,6 +1,6 @@
 # Stores and credentials
 
-A **Store** is where a Project's memory lives (terms in capitals are defined in the [vocabulary](../../CONTEXT.md)): a local folder or an S3-compatible bucket. Which Store a Project uses is a per-user choice, kept in the **User Config**; the repository itself only names the Project (`.annals.toml`, which holds the Project id and nothing else).
+A **Store** is where a Project's memory lives (terms in capitals are defined in the [vocabulary](../../CONTEXT.md)): a local folder, a branch of a git repository or an S3-compatible bucket. Which Store a Project uses is a per-user choice, kept in the **User Config**; the repository itself only names the Project (`.annals.toml`, which holds the Project id, and whether [a shared Store is required](#requiring-a-shared-store)).
 
 Credentials are never written in any config file. The User Config says where to get them.
 
@@ -8,11 +8,12 @@ Credentials are never written in any config file. The User Config says where to 
 
 | Store | Use it for |
 |---|---|
-| In-repo (the default) | Trying annals out. A folder at `.annals/` in the main worktree; `git clean -fdx` deletes it. |
+| In-repo (the default) | Trying annals out. A folder at `.annals/` in the main worktree; `git clean -fdx` deletes it. annals warns you when that has happened, but cannot bring it back. |
 | A folder outside the repo | One machine, or a folder that something else syncs or backs up. |
+| A private git repository, on GitHub or elsewhere | Memory that survives the checkout, is reachable from several machines and people, and can be read in the browser. No credentials to set up beyond git's own. |
 | A bucket | Memory that survives the checkout and is reachable from several machines. |
 
-Several people sharing one bucket is out of scope for v1.
+Several people can share a git Store: whoever can push to the repository can write. Several people sharing one bucket is out of scope for v1.
 
 Providers that work need **create-only writes** (conditional `PUT` with `If-None-Match`). `annals store add` probes for it and refuses a Store that fails. Supported: AWS S3, Cloudflare R2, MinIO, Tigris, Ceph RGW 20.2.1 or later, and local folders. Not supported in v1: Garage, and anything whose probe fails. Only local folders and MinIO have been tested here; see [Verified and not](#verified-and-not).
 
@@ -33,12 +34,20 @@ annals store check [NAME]   # fetch credentials and probe one Store, or all of t
 | `minio` | `--endpoint` is required (`http://localhost:9000` is suggested) | `us-east-1` | path |
 | `tigris` | `https://t3.storage.dev` unless given | `auto` | virtual |
 | `folder` | none: `--path DIR` | | |
+| `git` | none: `--remote URL`, `--branch NAME` | | |
+| `github` | none: `--remote OWNER/NAME`, `--branch NAME` | | |
 
 Examples, without a terminal:
 
 ```sh
 # A folder
 annals store add notes --preset folder --path ~/annals-store
+
+# A private GitHub repository, created if it is not there
+annals store add memory --preset github --remote me/project-memory --create-repo
+
+# Any other git repository
+annals store add memory --preset git --remote git@git.example.com:me/project-memory.git
 
 # Environment variables for the keys, which you name (here a MinIO)
 annals store add local --preset minio --endpoint http://localhost:9000 --bucket my-bucket \
@@ -55,6 +64,30 @@ annals store add team --preset aws --bucket my-bucket --region eu-west-1 \
 
 Adding a Store with `--project` or `--default` does **not** copy a Project's existing memory into it, and from then on the Project reads the new, empty Store, so its old memory looks gone and `annals move --to NAME` refuses ("already in the Store"). To keep existing memory, add the Store **without** `--project` and `--default`, then run [`annals move --to NAME`](moving-and-importing.md), which also maps the Project to it. Use `--project` or `--default` for a Project with nothing worth keeping.
 
+## Git and GitHub
+
+A git Store is a branch, `annals` unless you name another, that annals has to itself. It can live in a repository of its own, which is the better choice, or as an extra branch of an existing one. Anyone who can read the repository can read the memory, so it should be private.
+
+- **Every write is on the remote before it is reported.** A Journal Entry, its Change Log entry and its readable copy are one commit. An import or a move is also one commit, however many Documents it holds. There is no sync step to forget. If the remote cannot be reached, the write fails.
+- **To read it in the browser**, open `projects/<project>/current/` on the branch. Those files are copies: edit through annals, never there.
+- **Access is git's.** annals runs your `git` with your SSH keys and credential helpers, and never asks for a password. For `https://github.com` it falls back to the login of the `gh` command.
+- **Two machines writing at once** is fine: whoever comes second is put after the first.
+- **Your copy** is in `~/.cache/annals/git/`. Deleting it is safe.
+
+The `github` preset needs the [GitHub CLI](https://cli.github.com), logged in. It checks that you can push, creates a private repository with `--create-repo` (in a terminal it asks), and refuses a public one without `--allow-public`. It then saves an ordinary git Store, so `gh` is not needed later if your git can log in without it.
+
+Erasing rewrites the branch. See [Erasure in a git Store](history-and-erasure.md#erasure-in-a-git-store).
+
+## Requiring a shared Store
+
+Without any configuration, annals quietly starts an In-repo Store. In a repository whose memory is shared, that means a new machine writes where nobody else looks. To rule it out:
+
+```sh
+annals setup --require-store
+```
+
+This adds `store = "required"` to `.annals.toml`. From then on a machine without a Store for the Project gets an error that says to run `annals store add`. The file still does not say which Store, so write that down where newcomers will look.
+
 ## The User Config
 
 `~/.config/annals/config.toml` (`$XDG_CONFIG_HOME/annals/config.toml` when set). It is never committed.
@@ -70,6 +103,9 @@ region = "auto"
 addressing = "path"            # or "virtual"
 credentials = { helper = "wrangler", account_id = "<ACCOUNT_ID>", parent_access_key_id = "<R2_TOKEN_ID>" }
 
+[stores.memory]
+url = "git+https://github.com/me/project-memory.git"   # add #branch for one other than annals
+
 [stores.scratch]
 url = "file:///home/me/annals-store"
 
@@ -82,7 +118,7 @@ pre_push = "block"             # optional; see hooks.md
 
 Prefer `store add` to editing this file: it creates the Store and checks it, and `store check` of a Store that was only written here fails until something has been written to it.
 
-A Project uses, in order: its entry in `[projects]`, then `default_store`, then the In-repo Store. A Store shared by several Projects fails loudly if a repository has no Project id, rather than guessing one.
+A Project uses, in order: its entry in `[projects]`, then `default_store`, then the In-repo Store, unless a [shared Store is required](#requiring-a-shared-store). A Store shared by several Projects fails loudly if a repository has no Project id, rather than guessing one.
 
 ## Credential sources
 
@@ -194,6 +230,6 @@ Only a program name or an absolute path is run (never a relative path), and a di
 
 ## Verified and not
 
-Tested against a folder Store and a local MinIO (`scripts/test-minio.sh`). Not yet tested against real accounts: Cloudflare R2 (including prefix-scoped temporary credentials, `wrangler` refreshing an expired login, and account-owned tokens), AWS S3 and Tigris, nor the secret-manager recipes above. The macOS and Windows keychain code is only compiled in CI. Do not rely on R2 until this changes.
+Tested against a folder Store, git repositories on the same machine, a stand-in for `gh`, and a local MinIO (`scripts/test-minio.sh`). Not yet tested against real accounts: GitHub, Cloudflare R2 (including prefix-scoped temporary credentials, `wrangler` refreshing an expired login, and account-owned tokens), AWS S3 and Tigris, nor the secret-manager recipes above. The macOS and Windows keychain code is only compiled in CI. Do not rely on R2 until this changes.
 
 When a Store has a layout newer than your annals knows, it is read-only and says to upgrade annals; `annals store upgrade` reports a Store's layout version.

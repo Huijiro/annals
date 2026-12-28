@@ -7,10 +7,16 @@ use annals_git::{GitError, Repo};
 use super::Result;
 use super::types::{ReferenceOutput, StalenessCounts, Warning, WarningCode};
 use crate::document::Kind;
-use crate::reference::{self, Pin, PinTarget, Staleness};
+use crate::reference::{self, Pin, PinPart, PinTarget, Staleness};
 
 /// What decides a Pin's Staleness.
-type Key = (String, bool, Option<String>, Option<String>);
+type Key = (
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<PinPart>,
+);
 
 fn key(pin: &Pin) -> Key {
     (
@@ -18,6 +24,7 @@ fn key(pin: &Pin) -> Key {
         pin.target == PinTarget::Dir,
         pin.hash.clone(),
         pin.head.clone(),
+        pin.part.clone(),
     )
 }
 
@@ -83,7 +90,7 @@ pub(super) fn is_stale(staleness: &Staleness) -> bool {
 
 /// "src/a.rs changed, src/b.rs moved to src/c.rs" for what is stale, or `None` if nothing is.
 pub(super) fn stale_paths<'a>(
-    references: impl IntoIterator<Item = (&'a str, &'a Staleness)>,
+    references: impl IntoIterator<Item = (String, &'a Staleness)>,
 ) -> Option<String> {
     let stale: Vec<String> = references
         .into_iter()
@@ -116,7 +123,7 @@ pub(super) fn stale_warning(
     let paths = stale_paths(
         references
             .iter()
-            .map(|reference| (reference.path.as_str(), &reference.staleness)),
+            .map(|reference| (reference.label(), &reference.staleness)),
     )?;
     Some(Warning {
         code: WarningCode::Stale,

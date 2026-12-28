@@ -25,8 +25,8 @@ A Document is named `kind/slug` (`adr/use-postgres`) or by its id.
 
 ## 1. Start of a session
 
-Call `brief`. It lists recent Journal Entries for your branch, accepted ADRs and stale
-Documents. `read` whatever bears on the task. Treat accepted ADRs as constraints: if the task
+Call `brief`. It lists recent Journal Entries for your branch, the latest from other
+Journals, accepted ADRs and stale Documents. `read` whatever bears on the task. Treat accepted ADRs as constraints: if the task
 conflicts with one, say so before you go on.
 
 ## 2. Before editing a file
@@ -35,8 +35,9 @@ Call `search` with `references_path` set to its path from the repository root, s
 `{"references_path": "src/auth.ts"}`. A directory can be referenced too, so also try the
 folder when it matters. Read what comes back before you change the file.
 
-To find anything else, `search` with `query` (every word must appear), and narrow with
-`kinds`, `statuses`, `tags`, `branch`, `since` or `until`. No results means nothing was found.
+To find anything else, `search` with `query`, and narrow with `kinds`, `statuses`, `tags`,
+`branch`, `since` or `until`. A few telling words work best. A `partial_match` warning means
+that nothing had them all. No results means nothing was found.
 
 ## 3. While you work: Journal Entries
 
@@ -83,7 +84,10 @@ Link the files a Document is about, from the repository root:
 [session handling](repo:src/auth/session.ts) and [the migrations](repo:db/migrations/)
 ```
 
-annals pins what each file held when you wrote the Document, and later says if it moved on:
+Link the part you mean where you can: `repo:src/auth.ts#L10-40`, or a heading's anchor in a
+Markdown file. Edits elsewhere in the file then do not make the Document stale.
+
+annals pins what was there when you wrote the Document, and later says if it moved on:
 
 | State | Meaning |
 |---|---|
@@ -108,7 +112,8 @@ you made stale. `search` with `stale_only: true` lists everything that is stale.
 ## Good habits
 
 - Write for the next agent, which knows nothing about this session.
-- Never put secrets, tokens or personal data in a Document: history keeps them.
+- Never put secrets, tokens or personal data in a Document: history keeps them. Say where they
+  are kept instead. annals refuses text that looks like a secret.
 - Every result names the Project and Store. Check them if something looks off.
 - Read the `warnings` array. A tool error says what to do next; an empty result never hides
   an error.

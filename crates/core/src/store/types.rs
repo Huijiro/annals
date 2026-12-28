@@ -66,6 +66,11 @@ pub enum StoreError {
          write this bucket and prefix, with `annals store check`"
     )]
     AccessDenied(#[source] Box<object_store::Error>),
+    #[error(
+        "the git repository of the Store could not be used: {0}. Check that it is reachable and \
+         that your git credentials may push to it, with `annals store check`"
+    )]
+    Git(#[from] annals_git::GitError),
     #[error("Store backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

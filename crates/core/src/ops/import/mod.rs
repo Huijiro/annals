@@ -20,7 +20,7 @@ use super::types::{
     ImportItem, ImportRequest, ImportResponse, Meta, RewrittenLink, SkippedSource, StoreInfo,
     Warning, WarningCode,
 };
-use super::writes::commit_warning_code;
+use super::writes::{commit_warning_code, warn_of_rules};
 use super::{OpsError, Result};
 use crate::change::{Author, ImportSource};
 use crate::document::{DocRef, Kind};
@@ -28,6 +28,7 @@ use crate::project::{
     Committed, NewDocument, NewEntry, Project, ProjectError, Provenance, WriteContext,
 };
 use crate::reference::repo_references;
+use crate::secrets::{ALLOW, GITLEAKS_CONFIG, Secrets};
 use crate::state::ProjectState;
 use crate::store::{DocId, ProjectId, RevId};
 
@@ -61,6 +62,8 @@ struct Batch {
     /// Files whose content a Document already holds, with their hashes, which `--remove`
     /// may delete as well.
     held: Vec<(String, String)>,
+    /// What of the repository's rules for secrets could not be used.
+    rule_problems: Vec<String>,
 }
 
 impl Engine {
@@ -144,6 +147,12 @@ impl Engine {
             .iter()
             .map(|ready| item(ready, &batch.ready, &state))
             .collect();
+        warnings.extend(batch.rule_problems.iter().map(|problem| {
+            Warning::new(
+                WarningCode::SecretRules,
+                format!("{GITLEAKS_CONFIG} {problem}, so it was not used to look for secrets"),
+            )
+        }));
         Ok(ImportResponse {
             meta: Meta {
                 project,
@@ -174,11 +183,24 @@ impl Engine {
             ready,
             mut skipped,
             mut held,
+            rule_problems,
         } = self
             .batch(&repo, project.id(), Some(project), &state, &request)
             .await?;
 
+        warn_of_rules(&mut session, &rule_problems);
+
         // Where each file of the plan ended up.
+        let interrupted = |path: &str, done: usize, source: OpsError| OpsError::ImportInterrupted {
+            path: path.to_owned(),
+            done,
+            total: ready.len(),
+            source: Box::new(source),
+        };
+        if !ready.is_empty() {
+            let what = format!("import {} file(s)", ready.len());
+            project.hold_writes(&context, &what).await?;
+        }
         let mut written: Vec<DocId> = Vec::with_capacity(ready.len());
         let mut documents = Vec::with_capacity(ready.len());
         for file in &ready {
@@ -187,13 +209,10 @@ impl Engine {
             let committed = match committed {
                 Ok(committed) => committed,
                 Err(error) => {
+                    let kept = project.publish().await;
                     handle.forget_sync().await;
-                    return Err(OpsError::ImportInterrupted {
-                        path: path.clone(),
-                        done: written.len(),
-                        total: ready.len(),
-                        source: Box::new(error),
-                    });
+                    let done = if kept.is_ok() { written.len() } else { 0 };
+                    return Err(interrupted(path, done, error));
                 }
             };
             for warning in &committed.warnings {
@@ -215,6 +234,12 @@ impl Engine {
             described.committed = Some(committed.entry.seq);
             documents.push(described);
             held.push((path.clone(), file.hash.clone()));
+        }
+
+        // Only now may the originals go.
+        if let Err(error) = project.publish().await {
+            handle.forget_sync().await;
+            return Err(interrupted("the files", 0, error.into()));
         }
 
         let mut removed = Vec::new();
@@ -262,10 +287,14 @@ impl Engine {
             Some(path) => self.settings.cwd.join(path),
             None => self.settings.cwd.clone(),
         };
-        let (found, mut skipped) = {
+        let (found, mut skipped, secrets) = {
             let repo = repo.clone();
             let paths = request.paths.clone();
-            tokio::task::spawn_blocking(move || gather(&repo, &base, &paths)).await??
+            tokio::task::spawn_blocking(move || {
+                let (found, skipped) = gather(&repo, &base, &paths)?;
+                Ok::<_, OpsError>((found, skipped, Secrets::of(repo.root())))
+            })
+            .await??
         };
         let records = match project {
             Some(project) => records(project, state).await?,
@@ -316,6 +345,18 @@ impl Engine {
                     ),
                     source: file.path,
                     document: Some(name),
+                });
+                continue;
+            }
+            if let Some(secret) = secrets.find(&file.text, Some(&file.path)) {
+                skipped.push(SkippedSource {
+                    reason: format!(
+                        "line {} looks like a secret (rule {}), which a Project's history would \
+                         keep. Take it out, or put `{ALLOW}` on that line if it is none",
+                        secret.line, secret.rule
+                    ),
+                    source: file.path,
+                    document: None,
                 });
                 continue;
             }
@@ -379,6 +420,7 @@ impl Engine {
             ready,
             skipped,
             held,
+            rule_problems: secrets.problems,
         })
     }
 }

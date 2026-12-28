@@ -165,7 +165,7 @@ impl Markdown for ReadResponse {
         if let Some(paths) = stale_paths(
             self.references
                 .iter()
-                .map(|reference| (reference.path.as_str(), &reference.staleness)),
+                .map(|reference| (reference.label(), &reference.staleness)),
         ) {
             let _ = write!(text, "\nStale references: {paths}");
         }

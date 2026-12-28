@@ -39,8 +39,31 @@ pub(super) fn resolve(
     roots: &[PathBuf],
     repo_path: Option<&str>,
 ) -> Result<Resolution> {
+    resolve_under(config, cwd, roots, repo_path, true)
+}
+
+/// Where the Project's memory is before a move, which may be the In-repo Store even if the
+/// Project insists on another by now.
+pub(super) fn resolve_to_move(
+    config: &UserConfig,
+    cwd: &Path,
+    roots: &[PathBuf],
+    repo_path: Option<&str>,
+) -> Result<Resolution> {
+    resolve_under(config, cwd, roots, repo_path, false)
+}
+
+fn resolve_under(
+    config: &UserConfig,
+    cwd: &Path,
+    roots: &[PathBuf],
+    repo_path: Option<&str>,
+    policy: bool,
+) -> Result<Resolution> {
     let repo = find_repo(cwd, roots, repo_path)?;
-    let named = match ProjectConfig::load(repo.root())? {
+    let own = ProjectConfig::load(repo.root())?;
+    let required = policy && own.as_ref().is_some_and(ProjectConfig::requires_store);
+    let named = match own {
         Some(config) => Some(config.project),
         // A remote that cannot be spelled as a Project id names nothing.
         None => repo
@@ -48,7 +71,7 @@ pub(super) fn resolve(
             .and_then(|url| normalize_remote(&url))
             .and_then(|remote| ProjectId::new(remote).ok()),
     };
-    let (project, store) = locate(config, &repo, named)?;
+    let (project, store) = locate(config, &repo, named, required)?;
     Ok(Resolution {
         repo,
         project,
@@ -57,11 +80,12 @@ pub(super) fn resolve(
 }
 
 /// The Project and the Store that holds it, for a repository that names itself `named`, or
-/// not at all.
+/// not at all. With `required`, only a Store that the User Config names will do.
 pub(super) fn locate(
     config: &UserConfig,
     repo: &Repo,
     named: Option<ProjectId>,
+    required: bool,
 ) -> Result<(ProjectId, Location)> {
     let store_name = named
         .as_ref()
@@ -75,6 +99,11 @@ pub(super) fn locate(
                 .get(name)
                 .ok_or_else(|| OpsError::UnknownStore { name: name.clone() })?,
         )),
+        None if required => {
+            return Err(OpsError::StoreRequired {
+                project: named.map(|id| id.to_string()).unwrap_or_default(),
+            });
+        }
         None => None,
     };
     let shared = configured.filter(|(_, store)| !is_in_repo_url(&store.url));

@@ -9,4 +9,4 @@
 ## Consequences
 
 - The S3, folder and git Store Backends share one on-disk layout (ADR 0006), so moving between them is a copy. The hosted Store's layout is its own.
-- Store URL schemes are reserved for later: `git+ssh://`, `git+https://` and `git+file://` for a git repo, and `annals+https://` for the hosted Store.
+- The git Store Backend exists since ADR 0010. The URL scheme `annals+https://` is reserved for the hosted Store.

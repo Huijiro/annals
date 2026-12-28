@@ -12,6 +12,8 @@ pub enum Preset {
     Minio,
     Tigris,
     Folder,
+    Git,
+    Github,
 }
 
 /// What the user may already have said. Anything given wins over the preset.
@@ -26,7 +28,15 @@ pub struct PresetInput<'a> {
 }
 
 impl Preset {
-    pub const ALL: [Self; 5] = [Self::R2, Self::Aws, Self::Minio, Self::Tigris, Self::Folder];
+    pub const ALL: [Self; 7] = [
+        Self::Github,
+        Self::Git,
+        Self::R2,
+        Self::Aws,
+        Self::Minio,
+        Self::Tigris,
+        Self::Folder,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +45,8 @@ impl Preset {
             Self::Minio => "minio",
             Self::Tigris => "tigris",
             Self::Folder => "folder",
+            Self::Git => "git",
+            Self::Github => "github",
         }
     }
 
@@ -45,6 +57,8 @@ impl Preset {
             Self::Minio => "MinIO",
             Self::Tigris => "Tigris",
             Self::Folder => "a local folder",
+            Self::Github => "a private GitHub repository",
+            Self::Git => "a git repository anywhere else",
         }
     }
 
@@ -91,7 +105,9 @@ impl Preset {
                 Some("auto"),
                 Addressing::Virtual,
             ),
-            Self::Folder => return Err("a local folder has no S3 settings"),
+            Self::Folder | Self::Git | Self::Github => {
+                return Err("only a bucket has S3 settings");
+            }
         };
         Ok(S3Settings {
             endpoint,

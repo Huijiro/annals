@@ -17,6 +17,7 @@ use anyhow::{Context as _, bail};
 
 use crate::context::Global;
 
+const REQUIRED: &str = "store = \"required\"\n";
 const COMMIT_MESSAGE: &str = "Set up annals agent memory";
 
 #[derive(Debug, clap::Args)]
@@ -39,6 +40,10 @@ pub struct Args {
     /// The Project id for a new Project Config, instead of the repository's name
     #[arg(long, value_name = "ID")]
     project: Option<String>,
+    /// Have every checkout fail until its machine has a Store configured, instead of quietly
+    /// keeping memory of its own inside the repository
+    #[arg(long)]
+    require_store: bool,
 }
 
 fn hook(name: &str) -> Result<Hook, String> {
@@ -51,7 +56,7 @@ enum Step {
         content: String,
         exists: bool,
     },
-    Mcp,
+    Mcp(mcp::Client),
     /// Planned again when written, since two hooks may share a file.
     Hook(Hook),
 }
@@ -104,15 +109,13 @@ pub async fn run(global: &Global, args: Args) -> anyhow::Result<()> {
         project_config(&Engine::new(settings), &root, &args, interactive, &mut plan).await?;
     let register = wants_mcp(&root, &args, interactive, &mut plan)?;
     // `.mcp.json` is Claude Code's file, so its presence means Claude Code is used here.
-    let claude = register
+    let claude = register.contains(&mcp::Client::Claude)
         || [".claude", "CLAUDE.md", mcp::FILE]
             .iter()
             .any(|name| root.join(name).exists());
     skill::plan(&root, claude, &mut plan)?;
     instructions::plan(&root, &mut plan)?;
-    if register {
-        plan.steps.push(Step::Mcp);
-    }
+    plan.steps.extend(register.into_iter().map(Step::Mcp));
     let manager = repo.hook_manager()?;
     plan_hooks(&repo, &manager, &args, interactive, &mut plan)?;
 
@@ -140,6 +143,18 @@ async fn project_config(
                 config.project.as_str()
             );
         }
+        if args.require_store && !config.requires_store() {
+            engine.require_store(&config.project).await?;
+            let path = root.join(PROJECT_CONFIG);
+            let mut text = fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {PROJECT_CONFIG}"))?;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            // The file has no tables, so a key at its end is a key of its own.
+            text.push_str(REQUIRED);
+            plan.file(path, text, true);
+        }
         return Ok(config.project);
     }
     let id = match requested {
@@ -153,30 +168,49 @@ async fn project_config(
             }
         }
     };
-    let store = engine.check_project_id(&id).await?;
+    let store = engine.check_project_id(&id, args.require_store).await?;
     plan.note(format!("the Project's memory is in the Store at {store}"));
+    let required = if args.require_store { REQUIRED } else { "" };
     let value = toml::Value::String(id.as_str().to_owned());
     plan.file(
         root.join(PROJECT_CONFIG),
-        format!("project = {value}\n"),
+        format!("project = {value}\n{required}"),
         false,
     );
     Ok(id)
 }
 
-fn wants_mcp(root: &Path, args: &Args, interactive: bool, plan: &mut Plan) -> anyhow::Result<bool> {
-    if args.no_mcp || mcp::registered(root)? {
-        return Ok(false);
+/// The agents to register the MCP server with.
+fn wants_mcp(
+    root: &Path,
+    args: &Args,
+    interactive: bool,
+    plan: &mut Plan,
+) -> anyhow::Result<Vec<mcp::Client>> {
+    let mut missing = Vec::new();
+    if !args.no_mcp {
+        for client in mcp::Client::used_in(root) {
+            if !client.registered(root)? {
+                missing.push(client);
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(missing);
     }
     let wanted =
         args.yes || interactive && ask("Register the MCP server for this repository?", true)?;
     if !wanted {
+        let files: Vec<&str> = missing.iter().map(|client| client.file()).collect();
         plan.note(format!(
-            "the MCP server is not registered (optional): pass --yes, or run `{}`",
+            "the MCP server is not registered in {} (optional): pass --yes, or for Claude Code \
+             run `{}`",
+            files.join(", "),
             mcp::COMMAND
         ));
+        missing.clear();
     }
-    Ok(wanted)
+    Ok(missing)
 }
 
 fn plan_hooks(
@@ -242,7 +276,7 @@ fn check(root: &Path, repo: &Repo, manager: &HookManager, plan: Plan) -> anyhow:
             Step::File { path, exists, .. } => {
                 println!("  {} {}", verb(*exists), shown(root, path).display());
             }
-            Step::Mcp => println!("  register the MCP server in {}", mcp::FILE),
+            Step::Mcp(client) => println!("  register the MCP server in {}", client.file()),
             Step::Hook(hook) => {
                 let install = repo.plan_hook(manager, *hook)?;
                 println!(
@@ -298,12 +332,12 @@ fn apply(repo: &Repo, manager: &HookManager, mut plan: Plan) -> anyhow::Result<(
                     changed.push(path);
                 }
             }
-            Step::Mcp => {
-                if let Some(note) = mcp::register(root)? {
+            Step::Mcp(client) => {
+                if let Some(note) = client.register(root)? {
                     plan.note(note);
                 }
-                println!("  registered the MCP server in {}", mcp::FILE);
-                changed.push(root.join(mcp::FILE));
+                println!("  registered the MCP server in {}", client.file());
+                changed.push(root.join(client.file()));
             }
             Step::Hook(hook) => {
                 let install = repo.plan_hook(manager, hook)?;

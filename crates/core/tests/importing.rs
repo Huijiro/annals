@@ -53,6 +53,8 @@ impl World {
             index: index(),
             sync_interval: Duration::ZERO,
             sweep_stamps: None,
+            seen: None,
+            mirrors: None,
             skill_version: None,
         })
     }
@@ -433,4 +435,39 @@ async fn bad_input_writes_nothing() {
     }
     let nothing = world.import(&["good.md"]).await;
     assert_eq!(nothing.documents[0].committed, Some(Seq::FIRST));
+}
+
+#[tokio::test]
+async fn a_file_with_a_secret_is_left_where_it_is() {
+    let world = World::new();
+    world.git.write(
+        ".gitleaks.toml",
+        "[allowlist]\npaths = [\"^docs/samples/\"]\n[[rules]]\nid = \"device-token\"\nregex = \
+         \"dev_[a-z0-9]{12}\"\n",
+    );
+    let token = "dev_a1b2c3d4e5f6";
+    world
+        .git
+        .write("docs/leak.md", &format!("# Leak\n\n{token}\n"));
+    world
+        .git
+        .write("docs/samples/a.md", &format!("# Sample\n\n{token}\n"));
+    world.git.write("docs/fine.md", "# Fine\n");
+    world.commit_as_author("docs");
+    let response = world
+        .try_import(ImportRequest {
+            remove: true,
+            ..request(&["docs"])
+        })
+        .await
+        .unwrap();
+    assert_eq!(response.documents.len(), 2, "{}", response.markdown());
+    let [skipped] = response.skipped.as_slice() else {
+        panic!("{:?}", response.skipped);
+    };
+    assert_eq!(skipped.source, "docs/leak.md");
+    assert!(skipped.reason.contains("line 3") && skipped.reason.contains("device-token"));
+    assert!(!skipped.reason.contains(token));
+    assert!(world.git.full("docs/leak.md").exists());
+    assert!(!world.git.full("docs/fine.md").exists());
 }

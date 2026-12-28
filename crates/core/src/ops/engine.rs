@@ -12,14 +12,15 @@ use tokio::sync::Mutex;
 
 use super::config::{StoreConfig, UserConfig};
 use super::resolve::{Location, Resolution, named, resolve};
+use super::seen::{Seen, default_seen};
 use super::types::{Meta, StoreInfo, Warning, WarningCode};
 use super::{OpsError, Result, sweep};
 use crate::credentials::Host;
 use crate::index::{Index, IndexError};
 use crate::project::{Halt, HaltCause, Project, ProjectError};
 use crate::store::{
-    LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store, StoreError, StoreId, folder_of,
-    open_s3, open_store,
+    GitBackend, GitLocation, LAYOUT_VERSION, MARKER, ObjectBackend, ProjectId, Seq, Store,
+    StoreError, StoreId, default_mirrors, folder_of, open_s3, open_store,
 };
 
 /// Reads and searches within this long of the last catch-up use what it found.
@@ -51,6 +52,11 @@ pub struct Settings {
     /// Where the time of each Store's last sweep is noted. Without it, Stores are only swept
     /// on request.
     pub sweep_stamps: Option<PathBuf>,
+    /// Where this machine notes which Store it last found each Project in. Without it, a Store
+    /// that disappears between two runs goes unnoticed.
+    pub seen: Option<PathBuf>,
+    /// Where this machine keeps its copies of git Stores. Without it, there can be none.
+    pub mirrors: Option<PathBuf>,
     /// The version of the agent skill this binary installs, so that the Brief can say when
     /// the installed one has fallen behind.
     pub skill_version: Option<u32>,
@@ -66,6 +72,8 @@ impl Settings {
             index,
             sync_interval: SYNC_INTERVAL,
             sweep_stamps: sweep::default_stamps(),
+            seen: default_seen(),
+            mirrors: default_mirrors(),
             skill_version: None,
         }
     }
@@ -108,6 +116,7 @@ pub(super) struct Handle {
     /// Writes go one at a time, from reading what they change to indexing the commit.
     pub writes: Mutex<()>,
     synced: Mutex<Option<Synced>>,
+    seen: Option<Seen>,
     /// Reported once, with the next response.
     notices: std::sync::Mutex<Vec<Warning>>,
 }
@@ -171,6 +180,11 @@ impl Session {
                 *synced = None;
                 let halt = handle.project.sync_readable().await?;
                 let state = handle.project.state().await;
+                if let Some(seen) = &handle.seen
+                    && state.head().is_some()
+                {
+                    seen.record(handle.store.id());
+                }
                 let (may_be_behind, index_error) =
                     match handle.index.catch_up(handle.store.as_ref(), &state).await {
                         Ok(index) => (index.may_be_behind, None),
@@ -318,6 +332,12 @@ impl Engine {
             config,
         } = place(location)?;
 
+        let seen = self
+            .settings
+            .seen
+            .as_ref()
+            .map(|directory| Seen::new(directory, &project, &url));
+
         let mut opened = self.opened.lock().await;
         let mut disappeared = false;
         if opened
@@ -343,7 +363,15 @@ impl Engine {
             Some(found) => found.clone(),
             None => {
                 let create = !self.settings.read_only;
-                let found = self.open_at(&url, folder, config, create).await?;
+                let found = match self.open_at(&url, folder, config, create).await {
+                    Err(OpsError::StoreMissing { url }) => {
+                        return Err(match seen.and_then(|seen| seen.last()) {
+                            Some(id) => OpsError::StoreGone { url, id },
+                            None => OpsError::StoreMissing { url },
+                        });
+                    }
+                    found => found?,
+                };
                 if let Some(folder) = &found.folder
                     && in_repo
                     && create
@@ -362,7 +390,10 @@ impl Engine {
         let handle = match opened.projects.get(&key) {
             Some(handle) => handle.clone(),
             None => {
-                let handle = Arc::new(self.open_project(store.store, key.1.clone()).await?);
+                let handle = Arc::new(self.open_project(store.store, key.1.clone(), seen).await?);
+                if !disappeared {
+                    warn_if_replaced(&handle, &url).await;
+                }
                 opened.projects.insert(key, handle.clone());
                 handle
             }
@@ -446,6 +477,20 @@ impl Engine {
                     .await
                     .map_err(failed)?,
             ),
+            None if GitLocation::is_git(url) => {
+                let location = GitLocation::parse(url).map_err(failed)?;
+                let mirrors = self.settings.mirrors.as_ref().ok_or_else(|| {
+                    failed(StoreError::Settings(
+                        "there is no home directory to keep a copy of the repository in. Set \
+                         XDG_CACHE_HOME"
+                            .to_owned(),
+                    ))
+                })?;
+                let found = GitBackend::open(&location, mirrors, create)
+                    .await
+                    .map_err(failed)?;
+                Arc::new(found.ok_or_else(missing)?)
+            }
             None => match config.as_ref().filter(|_| url.starts_with("s3://")) {
                 Some(config) => {
                     let target = config.s3(self.settings.host.clone()).map_err(failed)?;
@@ -469,7 +514,12 @@ impl Engine {
         })
     }
 
-    async fn open_project(&self, store: Arc<dyn Store>, id: ProjectId) -> Result<Handle> {
+    async fn open_project(
+        &self,
+        store: Arc<dyn Store>,
+        id: ProjectId,
+        seen: Option<Seen>,
+    ) -> Result<Handle> {
         let read_only = self.settings.read_only;
         let project = if read_only {
             Project::open_read_only(store.clone(), id.clone()).await?
@@ -483,8 +533,31 @@ impl Engine {
             index,
             writes: Mutex::new(()),
             synced: Mutex::new(None),
+            seen,
             notices: std::sync::Mutex::default(),
         })
+    }
+}
+
+/// Warns when the Store has nothing of the Project and this machine used another one here
+/// before.
+async fn warn_if_replaced(handle: &Handle, url: &str) {
+    if handle.project.state().await.head().is_some() {
+        return;
+    }
+    let Some(last) = handle.seen.as_ref().and_then(Seen::last) else {
+        return;
+    };
+    if last != handle.store.id().to_string() {
+        handle.notify(Warning::new(
+            WarningCode::StoreDisappeared,
+            format!(
+                "the Store this machine last used at {url} (Store {last}) has disappeared, and an \
+                 empty one has taken its place, so this Project's memory is not here. `git clean \
+                 -fdx` deletes an In-repo Store. Tell the user before writing: a backup can still \
+                 be put back, and this warning stops at the first write"
+            ),
+        ));
     }
 }
 

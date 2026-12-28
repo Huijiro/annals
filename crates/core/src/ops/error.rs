@@ -26,6 +26,12 @@ pub enum OpsError {
     )]
     UnresolvedProject { store: String },
     #[error(
+        "{PROJECT_CONFIG} says the Project {project:?} needs a shared Store, and this machine's \
+         User Config names none for it. Ask whoever set it up where the Store is, then run \
+         `annals store add <name> --project {project}`"
+    )]
+    StoreRequired { project: String },
+    #[error(
         "the directory name {name:?} cannot name a Project. Add {PROJECT_CONFIG} with \
          `project = \"<id>\"`"
     )]
@@ -60,8 +66,20 @@ pub enum OpsError {
          write something to it first, without --read-only"
     )]
     StoreMissing { url: String },
+    #[error(
+        "the Store at {url} has disappeared: this machine last used Store {id} there, and a \
+         read-only server creates no new one. `git clean -fdx` deletes an In-repo Store. Restore \
+         it from a backup, or run annals without --read-only to start an empty one"
+    )]
+    StoreGone { url: String, id: String },
     #[error("this server is read-only. Restart `annals serve` without --read-only to write")]
     ReadOnly,
+    #[error(
+        "{place} holds what looks like a secret (rule {rule}), so nothing was written: a \
+         Project's history keeps what it is given. Leave the value out and say where it is kept \
+         instead. If it is no secret, put `gitleaks:allow` on that line"
+    )]
+    Secret { place: String, rule: String },
     /// The message says what to give instead.
     #[error("{0}")]
     InvalidInput(String),
@@ -157,6 +175,7 @@ impl From<ProjectError> for OpsError {
                 StoreError::NewerLayout { .. }
                 | StoreError::Unavailable { .. }
                 | StoreError::Credentials(_)
+                | StoreError::Git(_)
                 | StoreError::AccessDenied(_),
             )
             | ProjectError::Store(StoreError::NotFound(_)) => "",

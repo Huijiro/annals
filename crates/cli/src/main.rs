@@ -2,6 +2,7 @@ mod context;
 mod credentials_cmd;
 mod editor;
 mod export;
+mod github;
 mod hook;
 mod import_cmd;
 mod index;

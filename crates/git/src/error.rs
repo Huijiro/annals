@@ -26,6 +26,11 @@ pub enum GitError {
     },
     #[error("{} is not a relative path inside the repository", path.display())]
     OutsideRepository { path: PathBuf },
+    #[error(
+        "git did not finish within {seconds} seconds. It cannot ask for a passphrase or a login \
+         here, so check that the remote answers and that your key or credential helper works"
+    )]
+    TimedOut { seconds: u64 },
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 }

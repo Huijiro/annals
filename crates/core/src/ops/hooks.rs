@@ -117,7 +117,7 @@ impl Engine {
                 let paths = stale_paths(
                     references
                         .iter()
-                        .map(|reference| (reference.path.as_str(), &reference.staleness)),
+                        .map(|reference| (reference.label(), &reference.staleness)),
                 )?;
                 Some(StaleDocument { document, paths })
             })

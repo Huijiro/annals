@@ -2,7 +2,7 @@
 
 # annals
 
-Memory for coding agents. Docs, ADRs and journals that belong to a repository but stay out of its git history. annals keeps them in an S3-compatible bucket or a local folder. Agents reach them through a local MCP server, and people through a CLI.
+Memory for coding agents. Docs, ADRs and journals that belong to a repository but stay out of its git history. annals keeps them in a private git repository, an S3-compatible bucket or a local folder. Agents reach them through a local MCP server, and people through a CLI.
 
 Created in [T3 Code](https://t3.codes).
 
@@ -13,9 +13,9 @@ Commit agent notes into a repository and they go stale, and they clutter the age
 annals ties memory to a repository in two ways, by the repository's Project id and by links to its files, which annals checks for staleness. None of it lives in the repository itself. The [vocabulary](CONTEXT.md) defines the capitalised terms (Project, Store, Document, Revision, Index).
 
 - **Docs, ADRs and Journals.** Each keeps a history of Revisions. An ADR can't change once accepted, and a Journal only grows.
-- **Repo References.** A link such as `[auth flow](repo:src/auth.ts)` pins the file's content when you write it, so an agent learns when the file has changed since.
+- **Repo References.** A link such as `[auth flow](repo:src/auth.ts)` pins the file's content when you write it, so an agent learns when the file has changed since. `#L10-40`, or a heading in a Markdown file, narrows it to that part.
 - **Search** across all of it. A local full-text Index answers queries, and you can rebuild it from the Store at any time.
-- **No server to run.** `annals serve` talks MCP over stdio, and the Store is a folder or a bucket you already have.
+- **No server to run.** `annals serve` talks MCP over stdio, and the Store is a folder, a git repository or a bucket you already have.
 
 ## Install
 
@@ -42,9 +42,9 @@ annals setup
 
 You can run `setup` again safely. It does four things.
 
-1. Writes `.annals.toml`, the Project Config. It holds only the Project id, and you commit it. The id comes from the repository's git remote, or the folder name if there is no remote. `--project ID` sets a different one.
+1. Writes `.annals.toml`, the Project Config. It holds the Project id, and you commit it. The id comes from the repository's git remote, or the folder name if there is no remote. `--project ID` sets a different one. `--require-store` also makes other machines fail until they have a shared Store configured, instead of starting one of their own.
 2. Installs the agent skill in `.agents/skills/annals/`. It also installs it in `.claude/skills/annals/` if the repository already uses Claude Code (a `.claude/` folder, `CLAUDE.md` or `.mcp.json`) or you register the server in step 3, and as a rule in `.cursor/rules/` if that folder exists. It adds one managed line to `AGENTS.md`, or to `CLAUDE.md` when that's the only one of the two.
-3. Offers to register the MCP server for Claude Code in `.mcp.json`.
+3. Offers to register the MCP server for Claude Code in `.mcp.json`, and for Cursor and Codex if the repository has a `.cursor/` or `.codex/` folder.
 4. Offers to install a warn-only pre-push git hook. See [hooks](docs/guide/hooks.md).
 
 It prints what it changed and a commit message, and never commits. In a terminal it asks before steps 3 and 4. Without a terminal it skips both unless you pass `--yes`. `--check` only reports what is out of date.
@@ -66,18 +66,18 @@ Agents do the same through the MCP tools, and the skill tells them when.
 
 With no configuration, a Project's memory goes in a folder Store at `.annals/` in the repository's main worktree, and every worktree of the repository shares it. The folder has its own `.gitignore` containing `*`, so git never picks it up and your `.gitignore` stays as it is.
 
-**`git clean -fdx` deletes it**, history included. For anything you want to keep, put the Store outside the repository, in another folder or a bucket, and `annals move` your Project there:
+**`git clean -fdx` deletes it**, history included. For anything you want to keep, put the Store outside the repository, and `annals move` your Project there. A private GitHub repository works well, and every write is pushed to it before annals reports it:
 
 ```sh
-annals store add notes --preset folder --path ~/annals-store   # no --default yet
-annals move --to notes
+annals store add memory --preset github --remote me/project-memory --create-repo   # no --default yet
+annals move --to memory
 ```
 
-[Stores and credentials](docs/guide/stores-and-credentials.md) covers buckets and credentials.
+[Stores and credentials](docs/guide/stores-and-credentials.md) covers other git hosts, folders, buckets and credentials.
 
 ## Register the MCP server
 
-`annals setup` does this for Claude Code. For any other client, the server is the command `annals serve` over stdio. Add `--read-only` to drop every tool that writes. If your client can't find `annals` on its `PATH`, give it the full path to the binary.
+`annals setup` does this for Claude Code, Cursor and Codex. For any other client, the server is the command `annals serve` over stdio. Add `--read-only` to drop every tool that writes. If your client can't find `annals` on its `PATH`, give it the full path to the binary.
 
 ### Claude Code
 
@@ -99,7 +99,7 @@ This writes `.mcp.json`:
 
 ### Codex
 
-See the [Codex MCP docs](https://developers.openai.com/codex/mcp). Add this to `~/.codex/config.toml`, or to `.codex/config.toml` in a trusted project:
+See the [Codex MCP docs](https://developers.openai.com/codex/mcp). `setup` adds this to `.codex/config.toml`, which Codex reads in a project you have told it to trust. For every project, put it in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.annals]
@@ -111,7 +111,7 @@ Or from the CLI, `codex mcp add annals -- annals serve`.
 
 ### Cursor
 
-Add this to `.cursor/mcp.json` for one project, or `~/.cursor/mcp.json` for all of them:
+`setup` adds this to `.cursor/mcp.json`. For every project, put it in `~/.cursor/mcp.json`:
 
 ```json
 {
@@ -121,9 +121,9 @@ Add this to `.cursor/mcp.json` for one project, or `~/.cursor/mcp.json` for all 
 }
 ```
 
-I haven't checked this against Cursor's current docs. When I wrote it, their documentation pages redirected to another product's site, so the format comes from older versions. If it doesn't load, look at Cursor's MCP settings.
+I haven't checked this against Cursor's current docs, because their documentation pages redirect to another product's site. The format comes from configurations in use. If it doesn't load, look at Cursor's MCP settings.
 
-`setup` only registers the server for Claude Code. Other tools also need to find the skill, and I haven't verified which skill folders they read.
+The agent also needs to find the skill. Codex reads `.agents/skills/`. For Cursor, `setup` writes a rule in `.cursor/rules/` if that folder exists.
 
 ## More
 

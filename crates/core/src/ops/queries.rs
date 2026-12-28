@@ -15,7 +15,7 @@ use super::staleness::{Judged, is_stale, stale_warning, tracks_staleness};
 use super::types::{
     Erasure, Export, ExportFile, ExportRequest, FrontmatterOutput, HistoryItem, HistoryRequest,
     HistoryResponse, IndexRequest, IndexState, LogItem, LogRequest, LogResponse, Operation,
-    ReadRequest, ReadResponse, ReferenceOutput, SearchRequest, SearchResponse, SearchRow,
+    ReadRequest, ReadResponse, ReferenceOutput, SearchRequest, SearchResponse, SearchRow, Warning,
     WarningCode,
 };
 use super::{OpsError, Result};
@@ -301,6 +301,14 @@ impl Engine {
             .await?;
         if page.may_be_behind {
             session.may_be_behind();
+        }
+        if page.partial {
+            session.warn(Warning::new(
+                WarningCode::PartialMatch,
+                "nothing holds every word of the query, so these hold only some of them, best \
+                 match first"
+                    .to_owned(),
+            ));
         }
         let judged = Judged::new(&session.repo, page.hits.iter().flat_map(|hit| &hit.pins)).await?;
         let results = page

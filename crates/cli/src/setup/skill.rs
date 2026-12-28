@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use super::{Plan, read_optional};
 
 /// Raise it with every change to the skill, so that the Brief notices older installs.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const SKILL: &str = include_str!("../../skill/SKILL.md");
 
 /// Where the skill goes and what it says there: every agent folder there is, or

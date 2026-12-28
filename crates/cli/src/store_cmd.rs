@@ -12,8 +12,8 @@ use annals_core::ops::{
     UserConfig,
 };
 use annals_core::store::{
-    Addressing, MARKER, ObjectBackend, Preset, PresetInput, ProjectId, S3Location, Store as _,
-    StoreId, folder_of, open_s3,
+    Addressing, GitBackend, GitLocation, MARKER, ObjectBackend, Preset, PresetInput, ProjectId,
+    S3Location, Store as _, StoreId, default_mirrors, folder_of, open_s3,
 };
 use anyhow::{Context as _, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
@@ -22,6 +22,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::context::Global;
 use crate::credentials_cmd::{CLOUDFLARE_TOKEN_ENV, TokenArgs};
+use crate::github::Repository;
 use crate::output;
 
 const DEFAULT_PREFIX: &str = "annals";
@@ -76,6 +77,8 @@ pub enum PresetArg {
     Minio,
     Tigris,
     Folder,
+    Git,
+    Github,
 }
 
 impl From<PresetArg> for Preset {
@@ -86,6 +89,8 @@ impl From<PresetArg> for Preset {
             PresetArg::Minio => Self::Minio,
             PresetArg::Tigris => Self::Tigris,
             PresetArg::Folder => Self::Folder,
+            PresetArg::Git => Self::Git,
+            PresetArg::Github => Self::Github,
         }
     }
 }
@@ -158,6 +163,18 @@ pub struct AddArgs {
     /// The directory of a folder Store
     #[arg(long)]
     path: Option<PathBuf>,
+    /// git: the repository's clone URL. github: owner/name
+    #[arg(long, value_name = "URL")]
+    remote: Option<String>,
+    /// git or github: the branch the Store has to itself [default: annals]
+    #[arg(long)]
+    branch: Option<String>,
+    /// github: create the repository, private, if there is none
+    #[arg(long)]
+    create_repo: bool,
+    /// github: accept a repository that anyone can read
+    #[arg(long)]
+    allow_public: bool,
     #[arg(long)]
     endpoint: Option<String>,
     #[arg(long)]
@@ -467,10 +484,11 @@ async fn add(mut args: AddArgs) -> anyhow::Result<()> {
     let make_default = args.default;
 
     let host = Arc::new(Host::current());
-    let config = if preset == Preset::Folder {
-        add_folder(&prompt, args).await?
-    } else {
-        add_bucket(&prompt, preset, args, host).await?
+    let config = match preset {
+        Preset::Folder => add_folder(&prompt, args).await?,
+        Preset::Git => add_git(&prompt, args, host).await?,
+        Preset::Github => add_github(&prompt, args, host).await?,
+        _ => add_bucket(&prompt, preset, args, host).await?,
     };
 
     let make_default = make_default
@@ -507,6 +525,72 @@ async fn add_folder(prompt: &Prompt, args: AddArgs) -> anyhow::Result<StoreConfi
         addressing: None,
         credentials: None,
     })
+}
+
+async fn add_github(
+    prompt: &Prompt,
+    mut args: AddArgs,
+    host: Arc<Host>,
+) -> anyhow::Result<StoreConfig> {
+    let named = prompt.value(
+        args.remote.take(),
+        "--remote",
+        "GitHub repository (owner/name)",
+        None,
+    )?;
+    let repository = Repository::parse(&named)?;
+    let name = repository.full_name();
+    let found = match repository.find()? {
+        Some(found) => found,
+        None => {
+            let create = args.create_repo
+                || prompt.confirm(&format!("There is no {name}. Create it, private?"))?;
+            if !create {
+                bail!(
+                    "there is no GitHub repository {name} that your `gh` login can see. Pass \
+                     --create-repo to create it, private"
+                );
+            }
+            repository.create_private()?;
+            eprintln!("Created the private repository {name}");
+            repository.find()?.ok_or_else(|| {
+                anyhow!("{name} was created, but GitHub does not show it yet. Retry")
+            })?
+        }
+    };
+    if found.is_public() && !args.allow_public {
+        bail!(
+            "{name} is public, so anyone could read what is remembered in it. Use a private \
+             repository, or pass --allow-public if that is what you want"
+        );
+    }
+    if !found.can_push() {
+        bail!("your `gh` login may not push to {name}. Ask its owner for write access");
+    }
+    args.remote = Some(found.clone_url());
+    add_git(prompt, args, host).await
+}
+
+async fn add_git(prompt: &Prompt, args: AddArgs, host: Arc<Host>) -> anyhow::Result<StoreConfig> {
+    let remote = prompt.value(
+        args.remote,
+        "--remote",
+        "Clone URL of a private repository",
+        None,
+    )?;
+    let location = GitLocation::from_clone_url(&remote, args.branch.as_deref())?;
+    let mut config = StoreConfig {
+        url: location.url(),
+        store_id: None,
+        endpoint: None,
+        region: None,
+        addressing: None,
+        credentials: None,
+    };
+    let (store_id, _) = verify(&config, host, true).await?;
+    config.store_id = Some(store_id);
+    eprintln!("Everyone who can read the repository can read what is remembered in it");
+    Ok(config)
 }
 
 async fn add_bucket(
@@ -730,6 +814,18 @@ async fn verify(
             config.url
         )
     };
+    if GitLocation::is_git(&config.url) {
+        let mirrors = default_mirrors().ok_or_else(|| {
+            anyhow!("there is no home directory to keep a copy of the repository in. Set HOME")
+        })?;
+        let store = GitBackend::open(&GitLocation::parse(&config.url)?, &mirrors, create)
+            .await?
+            .ok_or_else(missing)?;
+        store.probe().await?;
+        store.check_push().await?;
+        eprintln!("Probe: the repository can be read and pushed to");
+        return Ok((store.id(), None));
+    }
     let (store, report) = if config.url.starts_with("s3://") {
         let target = config.s3(host)?;
         let keys = target.credentials.refresh().await?;
@@ -755,8 +851,12 @@ async fn verify(
         };
         (store, Some(report))
     } else {
-        let folder = folder_of(&config.url, None)?
-            .ok_or_else(|| anyhow!("{} is not an s3:// or file:// URL", config.url))?;
+        let folder = folder_of(&config.url, None)?.ok_or_else(|| {
+            anyhow!(
+                "{} is not an s3://, git+ssh://, git+https:// or file:// URL",
+                config.url
+            )
+        })?;
         // Opening a folder Store that is not there would create it.
         if !create && !folder.join(MARKER).is_file() {
             return Err(missing());

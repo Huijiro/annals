@@ -291,14 +291,15 @@ async fn code_identifiers_and_paths_are_search_terms() {
     fixture.catch_up().await;
 
     let found = async |query: &str| docs(&fixture.search(&text(query)).await);
-    assert_eq!(found("verify_token").await, [code]);
-    // `_` is part of a word, and nothing is stemmed.
-    assert_eq!(found("verify").await, [prose]);
-    assert_eq!(found("tokens").await, []);
+    assert_eq!(found("verify_token").await[0], code);
+    // An identifier is found by its words, in any form, but best by its name.
+    let either = found("verify").await;
+    assert!(either.contains(&code) && either.contains(&prose));
+    assert_eq!(found("tokens").await.len(), 2);
     assert_eq!(found("src/auth.rs").await, [code]);
     assert_eq!(found("CAFE").await, [code]);
     assert_eq!(found("verify_token menu").await, [code]);
-    assert_eq!(found("verify_token elsewhere").await, []);
+    assert_eq!(found("verify_token elsewhere").await, [prose]);
     // Nothing in a user's text is query syntax.
     for awkward in [
         "\"",
@@ -317,9 +318,52 @@ async fn code_identifiers_and_paths_are_search_terms() {
         fixture.search(&text(awkward)).await;
     }
     assert_eq!(found("-menu:").await, [code]);
-    assert_eq!(found("\"verify_token\"").await, [code]);
+    assert_eq!(found("\"verify_token\" menu").await, [code]);
     assert_eq!(found("-> ::").await, []);
     assert_eq!(found("   ").await.len(), 2);
+}
+
+#[tokio::test]
+async fn words_are_found_in_other_forms_and_in_part() {
+    let fixture = Fixture::new().await;
+    for (name, title, body) in [
+        ("tenancy", "Tenancy", "Every query takes a `customerId`."),
+        ("rooms", "Rooms", "Each customer id owns rooms."),
+        ("effect", "Choosing Effect", "We chose it for typed errors."),
+    ] {
+        fixture.create(doc(name, title, body)).await;
+    }
+    fixture.catch_up().await;
+    for (query, wanted) in [
+        ("customer id", &["Rooms", "Tenancy"][..]),
+        ("customerId", &["Rooms", "Tenancy"]),
+        ("queries", &["Tenancy"]),
+        ("typed error", &["Choosing Effect"]),
+    ] {
+        let page = fixture.search(&text(query)).await;
+        let mut found = titles(&page);
+        found.sort_unstable();
+        assert_eq!(found, wanted, "{query}");
+        assert!(!page.partial, "{query}");
+    }
+
+    let page = fixture.search(&text("why did we choose Effect")).await;
+    assert_eq!(titles(&page)[0], "Choosing Effect");
+    assert!(page.partial);
+    let one = SearchQuery {
+        limit: 1,
+        ..text("absent customer room")
+    };
+    let first = fixture.search(&one).await;
+    let next = fixture
+        .search(&SearchQuery {
+            cursor: first.next_cursor.clone(),
+            ..one
+        })
+        .await;
+    assert!(first.partial && next.partial);
+    assert_ne!(titles(&first), titles(&next));
+    assert!(fixture.search(&text("absent")).await.hits.is_empty());
 }
 
 #[tokio::test]

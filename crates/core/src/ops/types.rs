@@ -67,6 +67,10 @@ pub enum WarningCode {
     AlreadyErased,
     /// A file that `import` was to remove is still there.
     NotRemoved,
+    /// Some of the repository's own rules for finding secrets cannot be used.
+    SecretRules,
+    /// No search result holds every word of the query.
+    PartialMatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -76,6 +80,15 @@ pub struct ReferenceOutput {
     pub staleness: Staleness,
     /// Null when the Revision was written without a checkout.
     pub pin: Option<Pin>,
+}
+
+impl ReferenceOutput {
+    /// The path, with the part of the file if the reference is judged by one.
+    pub fn label(&self) -> String {
+        self.pin
+            .as_ref()
+            .map_or_else(|| self.path.clone(), Pin::label)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
@@ -96,7 +109,8 @@ pub struct SearchRequest {
     /// A directory inside the repository concerned, when it is not the workspace's.
     #[serde(default)]
     pub repo_path: Option<String>,
-    /// Full-text terms, all of which must match. Without any, the newest come first.
+    /// Full-text terms. If nothing holds them all, a warning says so and the results hold some.
+    /// Without any, the newest come first.
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]

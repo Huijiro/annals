@@ -6,7 +6,8 @@ With no configuration at all, the Store is an In-repo Store at `.annals/` in the
 
 ## Consequences
 
-- `git clean -fdx` deletes the In-repo Store. This is documented, and the server warns on startup when a Store it has seen before has disappeared.
+- `git clean -fdx` deletes the In-repo Store. This is documented, and annals warns when a Store this machine has used before has disappeared. It notes the Store ID per Project and Store URL under `~/.cache/annals/seen/`. The URL is part of the key because two clones share a Project but not an In-repo Store.
+- A Project can opt out of the In-repo Store (ADR 0011).
 - Resolving the Project never fails for an In-repo Store: the order is Project Config, then normalised remote, then directory name. A shared Store fails loudly when nothing resolves.
 
 ## Considered Options

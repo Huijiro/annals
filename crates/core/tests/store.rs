@@ -9,10 +9,11 @@ use annals_core::credentials::{CredentialsConfig, EnvCredentials, Host, StoreCre
 use annals_core::document::{DocRef, Kind, Slug};
 use annals_core::project::{NewDocument, NewEntry, Project, ProjectError, WriteContext};
 use annals_core::store::{
-    Addressing, AppendOutcome, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, LAYOUT_VERSION,
-    ObjectBackend, ProjectId, RevId, S3Location, S3Settings, Seq, Store, StoreError, open_s3,
-    open_store, s3_objects,
+    Addressing, AppendOutcome, Batch, CurrentViewChange, DocId, ENTRY_FORMAT, Entry, GitBackend,
+    GitLocation, LAYOUT_VERSION, ObjectBackend, ProjectId, RevId, S3Location, S3Settings, Seq,
+    Store, StoreError, open_s3, open_store, s3_objects,
 };
+use annals_git::{Base, FileChange, Mirror, PushOutcome};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::TryStreamExt;
@@ -36,6 +37,82 @@ enum Fixture {
     Folder(TempDir),
     /// A fresh prefix in a MinIO bucket.
     Minio(Minio),
+    Git(GitRemote),
+}
+
+/// A bare repository, and a place for copies of it.
+struct GitRemote {
+    dir: TempDir,
+}
+
+impl GitRemote {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = Self { dir };
+        remote.git(&["init", "--quiet", "--bare", "."]);
+        remote
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("remote.git")
+    }
+
+    fn location(&self) -> GitLocation {
+        GitLocation::from_clone_url(self.path().to_str().unwrap(), None).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> std::process::Output {
+        fs::create_dir_all(self.path()).unwrap();
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(self.path())
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Opened from a copy of its own, as another machine would.
+    async fn open(&self) -> GitBackend {
+        let mirrors = self.dir.path().join(Ulid::generate().to_string());
+        GitBackend::open(&self.location(), &mirrors, true)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn commit(&self, path: &str, content: &str) {
+        let mirror = Mirror::open(
+            self.dir.path().join("behind"),
+            self.path().to_str().unwrap(),
+            "annals",
+        )
+        .unwrap();
+        let lock = mirror.lock().unwrap();
+        let tip = mirror.fetch(&lock).unwrap();
+        let base = tip.as_deref().map_or(Base::Nothing, Base::Commit);
+        let change = FileChange::Put {
+            path: path.to_owned(),
+            bytes: content.into(),
+        };
+        let commit = mirror
+            .commit(
+                &lock,
+                base,
+                &[change],
+                ("Test", "test@example.invalid"),
+                "x",
+            )
+            .unwrap()
+            .unwrap();
+        let pushed = mirror.push(&lock, &commit, tip.as_deref()).unwrap();
+        assert_eq!(pushed, PushOutcome::Accepted);
+    }
 }
 
 struct Minio {
@@ -118,14 +195,25 @@ impl Fixture {
         Self::Minio(Minio::new())
     }
 
+    fn git() -> Self {
+        Self::Git(GitRemote::new())
+    }
+
     /// Opens the same underlying Store each time.
-    async fn open(&self) -> ObjectBackend {
+    async fn open(&self) -> Arc<dyn Store> {
         match self {
-            Self::Memory(objects) => ObjectBackend::open(objects.clone(), "memory").await,
-            Self::Folder(dir) => ObjectBackend::open_folder(dir.path().to_path_buf()).await,
-            Self::Minio(minio) => return minio.open().await,
+            Self::Memory(objects) => Arc::new(
+                ObjectBackend::open(objects.clone(), "memory")
+                    .await
+                    .unwrap(),
+            ),
+            Self::Folder(dir) => {
+                let folder = dir.path().to_path_buf();
+                Arc::new(ObjectBackend::open_folder(folder).await.unwrap())
+            }
+            Self::Minio(minio) => Arc::new(minio.open().await),
+            Self::Git(remote) => Arc::new(remote.open().await),
         }
-        .unwrap()
     }
 
     /// Direct access to the objects, behind the Store's back.
@@ -134,10 +222,27 @@ impl Fixture {
             Self::Memory(objects) => objects.clone(),
             Self::Folder(dir) => Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap()),
             Self::Minio(minio) => minio.raw(),
+            Self::Git(_) => panic!("a git Store holds no objects"),
+        }
+    }
+
+    async fn write(&self, key: &str, content: String) {
+        match self {
+            Self::Git(remote) => remote.commit(key, &content),
+            _ => drop(
+                self.raw()
+                    .put(&Path::from(key), content.into())
+                    .await
+                    .unwrap(),
+            ),
         }
     }
 
     async fn read(&self, key: &str) -> Option<Bytes> {
+        if let Self::Git(remote) = self {
+            let shown = remote.git(&["cat-file", "blob", &format!("annals:{key}")]);
+            return shown.status.success().then(|| shown.stdout.into());
+        }
         match self.raw().get(&Path::from(key)).await {
             Ok(found) => Some(found.bytes().await.unwrap()),
             Err(object_store::Error::NotFound { .. }) => None,
@@ -214,11 +319,7 @@ async fn newer_layout_is_read_only(fixture: Fixture) {
     let store = fixture.open().await;
     store.append(&project, &entry(1), &[]).await.unwrap();
     let marker = json!({ "store_id": store.id(), "layout_version": 2, "added_later": true });
-    fixture
-        .raw()
-        .put(&Path::from("annals.json"), marker.to_string().into())
-        .await
-        .unwrap();
+    fixture.write("annals.json", marker.to_string()).await;
 
     let newer = fixture.open().await;
     assert!(newer.read_only());
@@ -618,6 +719,242 @@ async fn probe_succeeds(fixture: Fixture) {
     assert!(left.is_empty());
 }
 
+macro_rules! on_git {
+    ($($name:ident),+ $(,)?) => {
+        mod git {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    super::$name(super::Fixture::git()).await;
+                }
+            )+
+        }
+    };
+}
+
+// What is left out is about Revisions without an entry, which one commit for both rules out.
+on_git!(
+    marker_keeps_its_id,
+    racing_creators_agree,
+    newer_layout_is_read_only,
+    append_and_read_back,
+    concurrent_appends_have_one_winner,
+    retrying_appends_stay_dense,
+    checkpoints_are_sorted_and_create_only,
+    current_view_puts_and_deletes,
+    erasing_deletes_one_revision_and_may_be_repeated,
+    projects_are_found_by_their_logs_and_revisions,
+);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writers_on_several_machines_share_a_git_store() {
+    let remote = Arc::new(GitRemote::new());
+    remote.open().await;
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let remote = remote.clone();
+        tasks.push(tokio::spawn(async move {
+            let store = remote.open().await;
+            for _ in 0..3 {
+                let mut entry = entry(1);
+                while store.append(&project(), &entry, &[]).await.unwrap()
+                    == AppendOutcome::SeqTaken
+                {
+                    entry.seq = entry.seq.next().unwrap();
+                }
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let log = remote
+        .open()
+        .await
+        .entries_since(&project(), None, 100)
+        .await
+        .unwrap();
+    assert_eq!(log.len(), 18);
+}
+
+#[tokio::test]
+async fn erasing_from_a_git_store_leaves_nothing_in_its_history() {
+    const SECRET: &str = "THISISANOBVIOUSTESTBODYTOERASE";
+    let remote = GitRemote::new();
+    let project = project();
+    let (ours, theirs) = (remote.open().await, remote.open().await);
+    let (doc, rev, next) = (DocId::generate(), RevId::generate(), RevId::generate());
+    let append = |seq, rev, text| {
+        let store = &ours;
+        let project = &project;
+        async move {
+            let done = store
+                .append(project, &entry(seq), &[(doc, rev, body(text))])
+                .await;
+            assert_eq!(done.unwrap(), AppendOutcome::Appended);
+        }
+    };
+    append(1, rev, SECRET).await;
+    append(2, next, "fine").await;
+    // The other machine has the old history too.
+    assert_eq!(
+        theirs.entries_since(&project, None, 9).await.unwrap().len(),
+        2
+    );
+    ours.erase_revision(&project, doc, rev).await.unwrap();
+
+    let commits = remote.git(&["rev-list", "--count", "annals"]);
+    assert_eq!(String::from_utf8_lossy(&commits.stdout).trim(), "1");
+    let history = remote.git(&["log", "-p", "annals"]);
+    assert!(!String::from_utf8_lossy(&history.stdout).contains(SECRET));
+
+    // Writers that knew the old branch go on from the new one.
+    assert_eq!(
+        theirs.append(&project, &entry(3), &[]).await.unwrap(),
+        AppendOutcome::Appended
+    );
+    assert_eq!(
+        ours.entries_since(&project, None, 9).await.unwrap().len(),
+        3
+    );
+    assert!(theirs.revision(&project, doc, rev).await.unwrap().is_none());
+    // Fetching the new branch has rid the other machine's copy of the content too.
+    let mut copies = 0;
+    for folder in std::fs::read_dir(remote.dir.path()).unwrap() {
+        let folder = folder.unwrap().path();
+        for copy in std::fs::read_dir(&folder).unwrap() {
+            let copy = copy.unwrap().path();
+            if !copy.join("HEAD").is_file() {
+                continue;
+            }
+            let objects = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&copy)
+                .args(["cat-file", "--batch-all-objects", "--batch"])
+                .output()
+                .unwrap();
+            assert!(objects.status.success());
+            assert!(!String::from_utf8_lossy(&objects.stdout).contains(SECRET));
+            copies += 1;
+        }
+    }
+    assert_eq!(copies, 2);
+    let commits = remote.git(&["rev-list", "--count", "annals"]);
+    assert_eq!(String::from_utf8_lossy(&commits.stdout).trim(), "2");
+}
+
+#[tokio::test]
+async fn held_writes_are_published_together_or_not_at_all() {
+    const SECRET: &str = "THISISANOBVIOUSTESTBODYTOERASE";
+    let remote = GitRemote::new();
+    let project = project();
+    let (ours, theirs) = (remote.open().await, remote.open().await);
+    let (doc, rev) = (DocId::generate(), RevId::generate());
+    let seen = async |store: &dyn Store| {
+        let entries = store.entries_since(&project, None, 9).await.unwrap();
+        entries.len()
+    };
+    let batch = || Batch {
+        message: "many at once".to_owned(),
+        author: ("Writer".to_owned(), "writer@example.invalid".to_owned()),
+    };
+    ours.hold_writes(batch()).await.unwrap();
+    for seq in 1..=3 {
+        let revision = (
+            doc,
+            if seq == 1 { rev } else { RevId::generate() },
+            body(SECRET),
+        );
+        let revisions = if seq == 1 { vec![revision] } else { Vec::new() };
+        ours.append(&project, &entry(seq), &revisions)
+            .await
+            .unwrap();
+    }
+    ours.erase_revision(&project, doc, rev).await.unwrap();
+    assert_eq!((seen(&ours).await, seen(&theirs).await), (3, 0));
+    ours.publish().await.unwrap();
+    assert_eq!((seen(&ours).await, seen(&theirs).await), (3, 3));
+    let history = remote.git(&["log", "-p", "annals"]);
+    assert!(!String::from_utf8_lossy(&history.stdout).contains(SECRET));
+
+    // Another writer came first.
+    ours.hold_writes(batch()).await.unwrap();
+    ours.append(&project, &entry(4), &[]).await.unwrap();
+    ours.append(&project, &entry(5), &[]).await.unwrap();
+    theirs.append(&project, &entry(4), &[]).await.unwrap();
+    let error = ours.publish().await.unwrap_err();
+    assert!(error.to_string().contains("Run it again"), "{error}");
+    assert_eq!((seen(&ours).await, seen(&theirs).await), (4, 4));
+
+    // Nothing is held any more.
+    ours.publish().await.unwrap();
+    ours.append(&project, &entry(5), &[]).await.unwrap();
+    assert_eq!(seen(&theirs).await, 5);
+
+    // Many entries are one commit.
+    let count = || {
+        let counted = remote.git(&["rev-list", "--count", "annals"]);
+        let text = String::from_utf8_lossy(&counted.stdout).trim().to_owned();
+        text.parse::<u32>().unwrap()
+    };
+    let before = count();
+    ours.hold_writes(batch()).await.unwrap();
+    for seq in 6..=8 {
+        ours.append(&project, &entry(seq), &[]).await.unwrap();
+    }
+    ours.publish().await.unwrap();
+    assert_eq!((count(), seen(&theirs).await), (before + 1, 8));
+    let last = remote.git(&["log", "-1", "--format=%an: %s", "annals"]);
+    assert_eq!(
+        String::from_utf8_lossy(&last.stdout).trim(),
+        "Writer: many at once"
+    );
+}
+
+#[tokio::test]
+async fn a_git_store_keeps_to_a_branch_of_its_own() {
+    let remote = GitRemote::new();
+    remote.commit("README.md", "not a Store");
+    let mirrors = remote.dir.path().join("m");
+    let error = GitBackend::open(&remote.location(), &mirrors, true)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("#<branch>"), "{error}");
+    let other =
+        GitLocation::from_clone_url(remote.path().to_str().unwrap(), Some("memory")).unwrap();
+    let absent = GitBackend::open(&other, &mirrors, false).await.unwrap();
+    assert!(absent.is_none(), "a read-only open creates nothing");
+    let store = GitBackend::open(&other, &mirrors, true)
+        .await
+        .unwrap()
+        .unwrap();
+    store.check_push().await.unwrap();
+
+    // Once the branch holds anything else, its history is not annals's to drop.
+    let remote = GitRemote::new();
+    let store = remote.open().await;
+    let (project, doc, rev) = (project(), DocId::generate(), RevId::generate());
+    store
+        .append(&project, &entry(1), &[(doc, rev, body("x"))])
+        .await
+        .unwrap();
+    remote.commit("notes.txt", "mine");
+    let error = store.erase_revision(&project, doc, rev).await.unwrap_err();
+    assert!(error.to_string().contains("notes.txt"), "{error}");
+    assert!(store.revision(&project, doc, rev).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_unreachable_git_store_says_so() {
+    let remote = GitRemote::new();
+    let store = remote.open().await;
+    fs::remove_dir_all(remote.path()).unwrap();
+    let error = store.entries_since(&project(), None, 1).await.unwrap_err();
+    assert!(matches!(error, StoreError::Git(_)), "{error}");
+    let error = store.append(&project(), &entry(1), &[]).await.unwrap_err();
+    assert!(matches!(error, StoreError::Git(_)), "{error}");
+}
+
 macro_rules! on_every_backend {
     ($($name:ident),+ $(,)?) => {
         mod memory {
@@ -706,8 +1043,8 @@ async fn minio_refuses_wrong_credentials_and_read_only_opens_write_nothing() {
 #[ignore = "needs MinIO: run scripts/test-minio.sh"]
 async fn minio_takes_a_project_moved_from_a_folder() {
     let (folder, minio) = (Fixture::folder(), Fixture::minio());
-    let source: Arc<dyn Store> = Arc::new(folder.open().await);
-    let target: Arc<dyn Store> = Arc::new(minio.open().await);
+    let source: Arc<dyn Store> = folder.open().await;
+    let target: Arc<dyn Store> = minio.open().await;
     let open = |store: Arc<dyn Store>| async move {
         Project::open(store, project())
             .await
@@ -780,7 +1117,7 @@ async fn minio_takes_a_project_moved_from_a_folder() {
     assert!(matches!(old.sync().await, Err(ProjectError::Moved { .. })));
 
     // And the same in reverse, removing from the bucket.
-    let back: Arc<dyn Store> = Arc::new(Fixture::folder().open().await);
+    let back: Arc<dyn Store> = Fixture::folder().open().await;
     let third = open(back).await;
     new.move_to(&writer, &third).await.unwrap();
     assert_eq!(new.remove_moved_content().await.unwrap().revisions, 2);
@@ -848,7 +1185,11 @@ async fn urls_open_stores() {
     let memory = open_store("memory://", None).await.unwrap();
     assert_ne!(memory.id(), relative.id());
 
-    for unsupported in ["s3://bucket/prefix", "git+ssh://host/repo"] {
+    for unsupported in [
+        "s3://bucket/prefix",
+        "git+ssh://host/repo",
+        "annals+https://host",
+    ] {
         let error = open_store(unsupported, None).await.unwrap_err();
         assert!(matches!(error, StoreError::Unsupported(_)), "{unsupported}");
     }

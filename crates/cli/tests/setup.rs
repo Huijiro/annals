@@ -20,7 +20,7 @@ fn a_first_run_sets_everything_up_and_a_second_changes_nothing() {
     assert!(
         world
             .read(SKILL)
-            .contains("\n<!-- annals skill v1, sha256:")
+            .contains("\n<!-- annals skill v2, sha256:")
     );
     assert_eq!(world.read("AGENTS.md"), LINE);
     let registered: serde_json::Value = serde_json::from_str(&world.read(".mcp.json")).unwrap();
@@ -105,7 +105,7 @@ fn the_skill_goes_into_every_agent_folder() {
     let rule = world.read(".cursor/rules/annals.mdc");
     assert!(rule.starts_with("---\ndescription: "), "{rule}");
     assert!(
-        rule.contains("alwaysApply: false\n---\n<!-- annals skill v1"),
+        rule.contains("alwaysApply: false\n---\n<!-- annals skill v2"),
         "{rule}"
     );
 
@@ -137,7 +137,7 @@ fn an_untouched_skill_is_replaced_and_an_edited_one_is_kept() {
     let brief = world.run(&["brief"]).json();
     let text = brief["brief"].as_str().unwrap();
     assert!(
-        text.contains("Skill v0 at .agents/skills/annals/SKILL.md is older than v1"),
+        text.contains("Skill v0 at .agents/skills/annals/SKILL.md is older than v2"),
         "{text}"
     );
     world.setup(&[]);
@@ -370,4 +370,94 @@ fn an_id_another_repository_holds_in_a_shared_store_is_refused() {
     clone.user_config(&config);
     clone.git(&["remote", "add", "origin", "git@example.invalid:one/app.git"]);
     clone.setup(&["--project", "app"]);
+}
+
+#[test]
+fn the_server_is_registered_with_every_agent_in_use() {
+    let world = World::bare();
+    world.write(
+        ".cursor/mcp.json",
+        "{\"mcpServers\": {\"other\": {\"url\": \"https://example.invalid\"}}}\n",
+    );
+    world.write(
+        ".codex/config.toml",
+        "# Mine\nmodel = \"m\"\n\n[mcp_servers.other]\ncommand = \"o\"\n",
+    );
+    let said = world.setup(&["--yes"]).stdout();
+    assert!(said.contains("trust"), "{said}");
+    let cursor: serde_json::Value = serde_json::from_str(&world.read(".cursor/mcp.json")).unwrap();
+    assert_eq!(cursor["mcpServers"]["annals"]["command"], "annals");
+    assert!(cursor["mcpServers"]["other"]["url"].is_string());
+    let codex = world.read(".codex/config.toml");
+    assert!(
+        codex.starts_with("# Mine\nmodel = \"m\"\n\n[mcp_servers.other]\ncommand = \"o\"\n"),
+        "{codex}"
+    );
+    assert!(
+        codex.contains("[mcp_servers.annals]\ncommand = \"annals\"\nargs = [\"serve\"]\n"),
+        "{codex}"
+    );
+    world.setup(&["--check", "--yes"]);
+
+    let empty = World::bare();
+    std::fs::create_dir(empty.repo().join(".codex")).unwrap();
+    empty.setup(&["--yes"]);
+    assert_eq!(
+        empty.read(".codex/config.toml"),
+        "[mcp_servers.annals]\ncommand = \"annals\"\nargs = [\"serve\"]\n"
+    );
+    assert!(!empty.exists(".cursor/mcp.json"));
+
+    let broken = World::bare();
+    broken.write(".codex/config.toml", "= broken");
+    let refused = broken.run(&["setup", "--yes"]);
+    assert!(
+        refused.stderr().contains("--no-mcp"),
+        "{}",
+        refused.stderr()
+    );
+}
+
+#[test]
+fn a_project_can_insist_on_a_shared_store() {
+    let world = World::bare();
+    let refused = world.run(&["setup", "--yes", "--require-store"]);
+    assert!(
+        refused.stderr().contains("annals store add"),
+        "{}",
+        refused.stderr()
+    );
+    assert!(!world.exists(".annals.toml"));
+
+    let config = format!(
+        "default_store = \"s\"\n[stores.s]\nurl = \"file://{}\"\n",
+        world.path("shared").display()
+    );
+    world.user_config(&config);
+    world.setup(&["--require-store", "--project", "demo"]);
+    let wanted = "project = \"demo\"\nstore = \"required\"\n";
+    assert_eq!(world.read(".annals.toml"), wanted);
+    world.run(&["journal", "Shared"]).ok();
+
+    // A machine that was never told about the Store says so, and starts no memory of its own.
+    world.user_config("");
+    for args in [&["brief"][..], &["journal", "Lost"], &["search", "x"]] {
+        let ran = world.run(args);
+        assert_ne!(ran.code(), Some(0));
+        assert!(
+            ran.stderr()
+                .contains("annals store add <name> --project demo"),
+            "{}",
+            ran.stderr()
+        );
+    }
+    assert!(!world.exists(".annals"));
+
+    // Added to a Project Config that is there already, and only once.
+    world.user_config(&config);
+    world.write(".annals.toml", "project = \"demo\" # ours");
+    world.setup(&["--require-store"]);
+    let added = "project = \"demo\" # ours\nstore = \"required\"\n";
+    assert_eq!(world.read(".annals.toml"), added);
+    world.setup(&["--check", "--require-store"]);
 }

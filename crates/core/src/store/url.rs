@@ -6,13 +6,14 @@ use std::sync::Arc;
 use object_store::memory::InMemory;
 
 use super::types::{Result, StoreError};
-use super::{ObjectBackend, Store};
+use super::{GitLocation, ObjectBackend, Store};
 
-const RESERVED_SCHEMES: [&str; 4] = ["git+ssh", "git+https", "git+file", "annals+https"];
+const RESERVED_SCHEMES: [&str; 1] = ["annals+https"];
 
 /// Opens the Store at `url`, creating it if it does not exist yet: `file:///absolute`,
 /// `file://relative` (resolved against `base_dir`) or `memory://`. An `s3://` Store also needs
-/// settings and credentials, so it is opened with [`open_s3`](super::open_s3).
+/// settings and credentials, so it is opened with [`open_s3`](super::open_s3), and a git Store a
+/// place for its copy, so it is opened with [`GitBackend::open`](super::GitBackend::open).
 ///
 /// The path of a `file://` URL is taken literally, with no percent-decoding.
 pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn Store>> {
@@ -38,12 +39,23 @@ pub async fn open_store(url: &str, base_dir: Option<&Path>) -> Result<Arc<dyn St
                     .to_owned(),
             ));
         }
+        _ if GitLocation::is_git(url) => {
+            return Err(StoreError::Unsupported(
+                "a git Store needs somewhere to keep its local copy; open it through the User \
+                 Config"
+                    .to_owned(),
+            ));
+        }
         reserved if RESERVED_SCHEMES.contains(&reserved) => {
             return Err(StoreError::Unsupported(format!(
                 "{reserved}:// is reserved for a later version; use a file:// Store"
             )));
         }
-        _ => return Err(invalid("unknown scheme; use file:// or s3://")),
+        _ => {
+            return Err(invalid(
+                "unknown scheme; use file://, s3://, git+ssh:// or git+https://",
+            ));
+        }
     };
     Ok(Arc::new(backend))
 }

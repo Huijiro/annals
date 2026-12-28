@@ -12,6 +12,7 @@ mod markdown;
 mod queries;
 mod relocate;
 mod resolve;
+mod seen;
 mod setup;
 mod staleness;
 mod sweep;

@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 
-use super::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery};
+use super::{CatchUp, Index, IndexError, SearchHit, SearchPage, SearchQuery, identifier_words};
 use crate::change::RevisionEnvelope;
 use crate::document::Kind;
 use crate::reference::repo_references;
@@ -180,53 +180,17 @@ impl Index for ScanIndex {
                 "the limit must be at least 1".to_owned(),
             ));
         }
-        let terms: Vec<String> = query
+        let terms: Vec<Term> = query
             .text
             .iter()
             .flat_map(|text| text.split_whitespace())
-            .map(str::to_lowercase)
+            .map(Term::new)
             .collect();
         let snapshot = self.snapshot.read().await;
-        let mut found: Vec<(u32, SearchHit)> = Vec::new();
-        for document in snapshot.state.documents() {
-            let superseded = !snapshot.state.superseded_by(document.id).is_empty();
-            if !matches_document(query, document, superseded) {
-                continue;
-            }
-            for record in indexed(document) {
-                let Some(content) = snapshot.contents.get(&(document.id, record.rev)) else {
-                    continue;
-                };
-                if !matches_content(query, document, content) {
-                    continue;
-                }
-                let Some(score) = score(&terms, document, content) else {
-                    continue;
-                };
-                let journal = document.kind == Kind::Journal;
-                found.push((
-                    score,
-                    SearchHit {
-                        doc: document.id,
-                        kind: document.kind,
-                        slug: document.slug.clone(),
-                        title: document.title.clone(),
-                        adr_status: document.adr_status,
-                        superseded,
-                        removed: document.removed.is_some(),
-                        journal_entry: journal.then_some(record.rev),
-                        branch: content.envelope.branch.clone(),
-                        at: content.envelope.at,
-                        tags: if journal {
-                            content.tags.clone()
-                        } else {
-                            document.tags.clone()
-                        },
-                        snippet: snippet(&content.body, &terms),
-                        pins: content.envelope.pins.clone(),
-                    },
-                ));
-            }
+        let mut found = find(&snapshot, query, &terms, true);
+        let partial = found.is_empty() && terms.len() > 1;
+        if partial {
+            found = find(&snapshot, query, &terms, false);
         }
         // Ties, and searches without terms, list the newest first.
         found.sort_by_key(|(score, hit)| {
@@ -235,6 +199,7 @@ impl Index for ScanIndex {
         let end = offset.saturating_add(query.limit);
         let next_cursor = (end < found.len()).then(|| end.to_string());
         Ok(SearchPage {
+            partial: partial && !found.is_empty(),
             hits: found
                 .into_iter()
                 .skip(offset)
@@ -262,6 +227,80 @@ impl Index for ScanIndex {
             .map(|document| document.id)
             .collect())
     }
+}
+
+/// A word looked for, and the words it is made of if it is an identifier.
+struct Term {
+    whole: String,
+    words: Vec<String>,
+}
+
+impl Term {
+    fn new(text: &str) -> Self {
+        Self {
+            whole: text.to_lowercase(),
+            words: identifier_words(text)
+                .into_iter()
+                .map(str::to_lowercase)
+                .collect(),
+        }
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        text.contains(&self.whole)
+            || !self.words.is_empty() && self.words.iter().all(|word| text.contains(word))
+    }
+}
+
+/// The hits that hold all of the terms, or any of them, with their scores.
+fn find(
+    snapshot: &Snapshot,
+    query: &SearchQuery,
+    terms: &[Term],
+    all: bool,
+) -> Vec<(u32, SearchHit)> {
+    let mut found = Vec::new();
+    for document in snapshot.state.documents() {
+        let superseded = !snapshot.state.superseded_by(document.id).is_empty();
+        if !matches_document(query, document, superseded) {
+            continue;
+        }
+        for record in indexed(document) {
+            let Some(content) = snapshot.contents.get(&(document.id, record.rev)) else {
+                continue;
+            };
+            if !matches_content(query, document, content) {
+                continue;
+            }
+            let Some(score) = score(terms, all, document, content) else {
+                continue;
+            };
+            let journal = document.kind == Kind::Journal;
+            found.push((
+                score,
+                SearchHit {
+                    doc: document.id,
+                    kind: document.kind,
+                    slug: document.slug.clone(),
+                    title: document.title.clone(),
+                    adr_status: document.adr_status,
+                    superseded,
+                    removed: document.removed.is_some(),
+                    journal_entry: journal.then_some(record.rev),
+                    branch: content.envelope.branch.clone(),
+                    at: content.envelope.at,
+                    tags: if journal {
+                        content.tags.clone()
+                    } else {
+                        document.tags.clone()
+                    },
+                    snippet: snippet(&content.body, terms),
+                    pins: content.envelope.pins.clone(),
+                },
+            ));
+        }
+    }
+    found
 }
 
 /// The filters that hold for a whole Document.
@@ -296,8 +335,8 @@ fn matches_content(query: &SearchQuery, document: &Document, content: &Content) 
             .is_none_or(|path| content.paths.contains(path))
 }
 
-/// `None` unless every term appears somewhere.
-fn score(terms: &[String], document: &Document, content: &Content) -> Option<u32> {
+/// `None` unless every term appears somewhere, or any of them does if that will do.
+fn score(terms: &[Term], all: bool, document: &Document, content: &Content) -> Option<u32> {
     if terms.is_empty() {
         return Some(0);
     }
@@ -311,22 +350,28 @@ fn score(terms: &[String], document: &Document, content: &Content) -> Option<u32
         .join(" ")
         .to_lowercase();
     let body = content.body.to_lowercase();
-    terms.iter().try_fold(0, |total, term| {
-        let weight = [(&title, 5), (&labels, 3), (&body, 1)]
+    let weights = terms.iter().map(|term| {
+        [(&title, 5), (&labels, 3), (&body, 1)]
             .into_iter()
-            .filter(|(text, _)| text.contains(term.as_str()))
+            .filter(|(text, _)| term.is_in(text))
             .map(|(_, weight)| weight)
-            .sum::<u32>();
-        (weight > 0).then_some(total + weight)
-    })
+            .sum::<u32>()
+    });
+    let total = weights.clone().sum();
+    let enough = if all {
+        weights.into_iter().all(|weight| weight > 0)
+    } else {
+        total > 0
+    };
+    enough.then_some(total)
 }
 
 /// A line of the body around the first term found in it, or its first line.
-fn snippet(body: &str, terms: &[String]) -> String {
+fn snippet(body: &str, terms: &[Term]) -> String {
     let lines = || body.lines().map(str::trim).filter(|line| !line.is_empty());
     let hit = lines().find_map(|line| {
         let lower = line.to_lowercase();
-        let at = terms.iter().find_map(|term| lower.find(term.as_str()))?;
+        let at = terms.iter().find_map(|term| lower.find(&term.whole))?;
         // Counted in characters, since lowercasing can change byte offsets.
         Some((line, lower[..at].chars().count()))
     });

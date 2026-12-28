@@ -17,7 +17,9 @@ pub use scan::ScanIndex;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
-    /// Full-text terms. `None` lists by recency instead of ranking.
+    /// Full-text terms, all of which a hit has to hold. When nothing does, those holding some
+    /// are given instead, with `SearchPage::partial` set. `None` lists by recency instead of
+    /// ranking.
     pub text: Option<String>,
     /// Empty means every Kind.
     pub kinds: Vec<Kind>,
@@ -70,6 +72,8 @@ pub struct SearchPage {
     /// True when a catch-up could not run, for example because another process held the
     /// Index's write lock, so results may lag the Change Log.
     pub may_be_behind: bool,
+    /// True when no hit holds every word looked for, so that these hold only some.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,4 +112,66 @@ pub trait Index: Send + Sync {
 
     /// Documents (not removed) whose current Revision has a Repo Reference to `path`.
     async fn referencing(&self, path: &str) -> Result<Vec<DocId>, IndexError>;
+}
+
+/// The words of an identifier written as one: `customer` and `Id` for `customerId`, `verify`
+/// and `token` for `verify_token`. Empty when it is a single word.
+fn identifier_words(identifier: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for piece in identifier.split(|c: char| !c.is_alphanumeric()) {
+        let chars: Vec<(usize, char)> = piece.char_indices().collect();
+        let mut start = 0;
+        for (index, &(at, c)) in chars.iter().enumerate().skip(1) {
+            let after_lower = !chars[index - 1].1.is_uppercase();
+            let before_lower = chars.get(index + 1).is_some_and(|(_, c)| c.is_lowercase());
+            // `userId` splits before the I, and `HTTPServer` before the S.
+            if c.is_uppercase() && (after_lower || before_lower) {
+                words.push(&piece[start..at]);
+                start = at;
+            }
+        }
+        if start < piece.len() {
+            words.push(&piece[start..]);
+        }
+    }
+    if words.len() < 2 {
+        words.clear();
+    }
+    words
+}
+
+/// The words of every identifier in a text, each identifier counted once.
+fn words_of_identifiers(text: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|identifier| seen.insert(*identifier))
+        .flat_map(identifier_words)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_come_apart_into_words() {
+        for (identifier, words) in [
+            ("customerId", &["customer", "Id"][..]),
+            ("HTTPServer", &["HTTP", "Server"]),
+            ("verify_token", &["verify", "token"]),
+            ("SCHEMA_VERSION", &["SCHEMA", "VERSION"]),
+            ("éclairÀLaCrème", &["éclair", "À", "La", "Crème"]),
+            ("word", &[]),
+            ("Word", &[]),
+            ("HTTP", &[]),
+            ("__", &[]),
+        ] {
+            assert_eq!(identifier_words(identifier), words, "{identifier}");
+        }
+        assert_eq!(
+            words_of_identifiers("Set userId, then `userId` or max_age."),
+            "user Id max age"
+        );
+    }
 }

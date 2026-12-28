@@ -24,13 +24,14 @@ Other machines that have not updated their User Config stop at the `moved` entry
 
 ### Older annals versions and shared Stores
 
-A binary that meets a Change Log entry it does not understand stops syncing at that entry and says to upgrade annals; it never skips it ([ADR 0009](../adr/0009-unknown-entries-halt-sync-newer-layouts-are-read-only.md)). Three kinds of entry are new and halt **older** binaries:
+A binary that meets a Change Log entry it does not understand stops syncing at that entry and says to upgrade annals; it never skips it ([ADR 0009](../adr/0009-unknown-entries-halt-sync-newer-layouts-are-read-only.md)). These kinds of entry are new and halt **older** binaries:
 
 - `moved` entries, from `annals move`;
 - Create entries with **aliases** (from `import` of numbered ADRs);
-- Revision envelopes marked **imported** (from `import`).
+- Revision envelopes marked **imported** (from `import`);
+- Pins of part of a file, from references such as `repo:src/a.rs#L10-40` (not in 0.1.0).
 
-If a Store is shared with machines running older annals, do not use `move` or `import` on it until they have upgraded. Entries that use none of these are unchanged and older binaries read them fine.
+If a Store is shared with machines running older annals, do not use `move`, `import` or such references on it until they have upgraded. Entries that use none of these are unchanged and older binaries read them fine.
 
 ## Importing a repository's Markdown
 
@@ -48,7 +49,7 @@ annals import docs/adr --remove      # then delete the originals, for you to com
 
 **ADRs.** Nygard and MADR records are read. The Status comes from frontmatter, a `Status:` line before the first section, or a `## Status` section: `accepted`, `approved` and `decided` are accepted; `proposed`, `draft` and `pending` proposed; plus `rejected`, `deprecated` and `obsolete`. A record with no usable status is imported as **proposed**, with a note, because accepting it would freeze its body. One that says it is superseded becomes accepted if another ADR of the batch records that, else deprecated.
 
-**Supersede links** (`Supersedes`/`Superseded by`, and adr-tools' `Supercedes`) are read as links, `ADR-0005`, `#5` or file names, and recorded only on the newer ADR, which is written after the older one. An ADR records one; any others, cycles and references to ADRs that are not there become notes.
+**Supersede links** (`Supersedes`/`Superseded by`, and adr-tools' `Supercedes`) are read as links, `ADR-0005`, `#5` or file names, and recorded only on the newer ADR, which is written after the older one. An ADR records one; any others, cycles and references to ADRs that are not there become notes. So does a supersede in part ("Partially superseded by", "Supersedes parts of"): both ADRs still hold, so neither is recorded as superseded.
 
 **Slugs.** The number is dropped: `0003-use-rust.md` becomes `adr/use-rust` with the alias `0003-use-rust`. A taken Slug gets the number, then a counter; other files get their folder names first.
 
@@ -57,6 +58,10 @@ annals import docs/adr --remove      # then delete the originals, for you to com
 **Provenance.** Each Revision's envelope is marked `imported`, with the source path, the last commit that touched the file (none if git never committed it) and the file's git blob hash. Author and time come from that commit; an ADR's own date wins. Frontmatter is used only for what the Document says (title, tags, slug, a status that is one of ours, a day); anything else stays in the body as a `~~~yaml` block, so nothing is lost.
 
 **Re-running.** Import is incremental, not transactional: documents are committed one by one in dependency order. If it fails, the error says how many were committed, nothing is removed, and running it again continues: a file whose path and hash a Document already holds is skipped, as is one that has changed since (revise that Document instead).
+
+**Secrets.** A file that holds what looks like a secret is skipped, with the line and the rule. See [secrets](history-and-erasure.md#secrets-are-refused).
+
+**In a git Store** an import is one commit and one push, whatever the number of files. If it fails, none of it was written.
 
 **Not handled.** The author of a file is not followed across renames, and `<a href>` HTML links and wiki links are not rewritten.
 

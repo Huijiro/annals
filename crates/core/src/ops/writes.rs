@@ -16,6 +16,7 @@ use crate::project::{
     Committed, NewDocument, NewEntry, Project, ProjectError, Revise, Warning as CommitWarning,
     WriteContext,
 };
+use crate::secrets::{GITLEAKS_CONFIG, Secrets};
 use crate::state::ProjectState;
 use crate::store::RevId;
 
@@ -47,6 +48,42 @@ pub(super) fn commit_warning_code(warning: &CommitWarning) -> WarningCode {
         CommitWarning::UnusableCheckpoint { .. } => WarningCode::UnusableCheckpoint,
         CommitWarning::AlreadyErased(_) => WarningCode::AlreadyErased,
     }
+}
+
+/// Refuses text that holds a secret. Each part comes with what to call it.
+async fn refuse_secrets(session: &mut Session, parts: Vec<(&'static str, String)>) -> Result<()> {
+    let root = session.repo.root().to_owned();
+    let (found, problems) = tokio::task::spawn_blocking(move || {
+        let secrets = Secrets::of(&root);
+        let found = parts.iter().find_map(|(name, text)| {
+            let found = secrets.find(text, None)?;
+            Some((*name, text.contains('\n').then_some(found.line), found.rule))
+        });
+        (found, secrets.problems)
+    })
+    .await?;
+    if let Some((name, line, rule)) = found {
+        let place = match line {
+            Some(line) => format!("line {line} of {name}"),
+            None => name.to_owned(),
+        };
+        return Err(OpsError::Secret { place, rule });
+    }
+    warn_of_rules(session, &problems);
+    Ok(())
+}
+
+pub(super) fn warn_of_rules(session: &mut Session, problems: &[String]) {
+    for problem in problems {
+        session.warn(Warning::new(
+            WarningCode::SecretRules,
+            format!("{GITLEAKS_CONFIG} {problem}, so it was not used to look for secrets"),
+        ));
+    }
+}
+
+fn tags_part(tags: &[String]) -> (&'static str, String) {
+    ("a tag", tags.join(" "))
 }
 
 impl Engine {
@@ -161,7 +198,16 @@ impl Engine {
             .as_deref()
             .map(parse_target)
             .transpose()?;
-        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let (mut session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        refuse_secrets(
+            &mut session,
+            vec![
+                ("the body", request.body.clone()),
+                ("the title", request.title.clone()),
+                tags_part(&request.tags),
+            ],
+        )
+        .await?;
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         let result = handle
@@ -201,7 +247,7 @@ impl Engine {
             ));
         }
         let slug = request.slug.as_deref().map(parse_slug).transpose()?;
-        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let (mut session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         let state = current(&handle.project, &target).await?;
@@ -226,6 +272,15 @@ impl Engine {
                 edit::apply(&reading.body, &request.edits)?
             }
         };
+        refuse_secrets(
+            &mut session,
+            vec![
+                ("the body", body.clone()),
+                ("the title", request.title.clone().unwrap_or_default()),
+                tags_part(request.tags.as_deref().unwrap_or_default()),
+            ],
+        )
+        .await?;
         let result = handle
             .project
             .revise(
@@ -259,7 +314,12 @@ impl Engine {
             .as_deref()
             .map(|entry| parse_revision("corrects", entry))
             .transpose()?;
-        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let (mut session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        refuse_secrets(
+            &mut session,
+            vec![("the body", request.body.clone()), tags_part(&request.tags)],
+        )
+        .await?;
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         let result = handle
@@ -307,7 +367,8 @@ impl Engine {
     pub async fn remove(&self, roots: &[PathBuf], request: RemoveRequest) -> Result<WriteResponse> {
         let target = parse_target(&request.document)?;
         let base = parse_revision("base_revision", &request.base_revision)?;
-        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let (mut session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        refuse_secrets(&mut session, vec![("the reason", request.reason.clone())]).await?;
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         let result = handle
@@ -371,7 +432,9 @@ impl Engine {
     pub async fn erase(&self, roots: &[PathBuf], request: EraseRequest) -> Result<WriteResponse> {
         let target = parse_target(&request.document)?;
         let rev = parse_revision("revision", &request.revision)?;
-        let (session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let (mut session, context) = self.writer(roots, request.repo_path.as_deref()).await?;
+        let reason = request.reason.clone().unwrap_or_default();
+        refuse_secrets(&mut session, vec![("the reason", reason)]).await?;
         let handle = session.handle.clone();
         let _writing = handle.writes.lock().await;
         handle.project.sync().await?;

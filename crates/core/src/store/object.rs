@@ -27,21 +27,21 @@ use super::types::{
 /// The file at a Store's root that holds its Store ID and layout version.
 pub const MARKER: &str = "annals.json";
 const PROBE_DIR: &str = "_probe";
-const CHECKPOINT_SUFFIX: &str = ".json.zst";
+pub(super) const CHECKPOINT_SUFFIX: &str = ".json.zst";
 const CREATE_ATTEMPTS: u32 = 4;
 const CREATE_BACKOFF: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct Marker {
-    store_id: StoreId,
-    layout_version: u32,
+pub(super) struct Marker {
+    pub(super) store_id: StoreId,
+    pub(super) layout_version: u32,
 }
 
 /// Read back after a failed create. Only the write id is parsed, so that losing to a writer with a
 /// newer entry format still reports `SeqTaken`.
 #[derive(Deserialize)]
-struct Committed {
-    write_id: Ulid,
+pub(super) struct Committed {
+    pub(super) write_id: Ulid,
 }
 
 /// Read before the rest of an entry, so that a newer format is recognised whatever its shape.
@@ -526,7 +526,7 @@ impl Store for ObjectBackend {
 
 /// The Project that a key under `projects/` belongs to, if it is a log entry or a Revision.
 /// Either one shows a Project: a first write that never committed leaves only a Revision.
-fn owning_project(key: &str) -> Option<ProjectId> {
+pub(super) fn owning_project(key: &str) -> Option<ProjectId> {
     let (rest, file) = key.rsplit_once('/')?;
     let id = if let Some(stem) = file.strip_suffix(".json") {
         Seq::from_key(stem)?;
@@ -540,7 +540,7 @@ fn owning_project(key: &str) -> Option<ProjectId> {
     ProjectId::new(id).ok()
 }
 
-fn project_key(project: &ProjectId, rest: &str) -> Result<Key> {
+pub(super) fn project_key(project: &ProjectId, rest: &str) -> Result<Key> {
     let key = format!("projects/{project}/{rest}");
     Key::parse(&key).map_err(|error| StoreError::InvalidKey {
         reason: error.to_string(),
@@ -548,15 +548,15 @@ fn project_key(project: &ProjectId, rest: &str) -> Result<Key> {
     })
 }
 
-fn log_key(project: &ProjectId, seq: Seq) -> Result<Key> {
+pub(super) fn log_key(project: &ProjectId, seq: Seq) -> Result<Key> {
     project_key(project, &format!("log/{}.json", seq.key()))
 }
 
-fn revision_key(project: &ProjectId, doc: DocId, rev: RevId) -> Result<Key> {
+pub(super) fn revision_key(project: &ProjectId, doc: DocId, rev: RevId) -> Result<Key> {
     project_key(project, &format!("revisions/{doc}/{rev}.md"))
 }
 
-fn checkpoint_key(project: &ProjectId, seq: Seq) -> Result<Key> {
+pub(super) fn checkpoint_key(project: &ProjectId, seq: Seq) -> Result<Key> {
     project_key(
         project,
         &format!("checkpoints/{}{CHECKPOINT_SUFFIX}", seq.key()),
@@ -564,7 +564,7 @@ fn checkpoint_key(project: &ProjectId, seq: Seq) -> Result<Key> {
 }
 
 /// Current View paths come from Slugs, so they are checked rather than silently re-encoded.
-fn current_key(project: &ProjectId, path: &str) -> Result<Key> {
+pub(super) fn current_key(project: &ProjectId, path: &str) -> Result<Key> {
     let valid = path.split('/').all(|segment| {
         !matches!(segment, "" | "." | "..")
             && !segment.contains(|c: char| c.is_control() || c == '\\')
@@ -586,13 +586,13 @@ fn probe_key() -> Key {
     Key::from(format!("{PROBE_DIR}/{}", Ulid::generate()))
 }
 
-fn relative<'a>(prefix: &Key, key: &'a Key) -> Option<&'a str> {
+pub(super) fn relative<'a>(prefix: &Key, key: &'a Key) -> Option<&'a str> {
     key.as_ref()
         .strip_prefix(prefix.as_ref())?
         .strip_prefix('/')
 }
 
-fn parse_revision_key(prefix: &Key, key: &Key) -> Option<(DocId, RevId)> {
+pub(super) fn parse_revision_key(prefix: &Key, key: &Key) -> Option<(DocId, RevId)> {
     let (doc, file) = relative(prefix, key)?.split_once('/')?;
     let rev = file.strip_suffix(".md")?;
     Some((DocId(parse_ulid(doc)?), RevId(parse_ulid(rev)?)))
@@ -600,7 +600,7 @@ fn parse_revision_key(prefix: &Key, key: &Key) -> Option<(DocId, RevId)> {
 
 /// Whether a path under `current/` is one the Current View writes: `doc/<slug>.md`,
 /// `adr/<slug>.md` or `journal/<slug>/<stamp>-<revision>.md`.
-fn is_view_path(path: &str) -> bool {
+pub(super) fn is_view_path(path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
     match segments.as_slice() {
         ["doc" | "adr", file] => file.ends_with(".md"),
@@ -619,13 +619,13 @@ fn parse_ulid(text: &str) -> Option<Ulid> {
         .filter(|id| id.to_string() == text)
 }
 
-fn encode(key: &Key, value: &impl Serialize) -> Result<Bytes> {
+pub(super) fn encode(key: &Key, value: &impl Serialize) -> Result<Bytes> {
     serde_json::to_vec(value)
         .map(Bytes::from)
         .map_err(|error| StoreError::Backend(format!("cannot encode {key}: {error}").into()))
 }
 
-fn decode<T: DeserializeOwned>(key: &Key, bytes: &[u8]) -> Result<T> {
+pub(super) fn decode<T: DeserializeOwned>(key: &Key, bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|error| StoreError::Corrupt {
         key: key.to_string(),
         reason: error.to_string(),
@@ -634,7 +634,7 @@ fn decode<T: DeserializeOwned>(key: &Key, bytes: &[u8]) -> Result<T> {
 
 /// Valid JSON with a format number that still does not decode is something a newer annals
 /// wrote: an operation, field or value this one does not know (ADR 0009).
-fn decode_entry(key: &Key, seq: Seq, bytes: &[u8]) -> Result<Entry> {
+pub(super) fn decode_entry(key: &Key, seq: Seq, bytes: &[u8]) -> Result<Entry> {
     let Versioned { format } = decode(key, bytes)?;
     if format > ENTRY_FORMAT {
         return Err(StoreError::UnknownEntry {
@@ -648,7 +648,7 @@ fn decode_entry(key: &Key, seq: Seq, bytes: &[u8]) -> Result<Entry> {
     })
 }
 
-fn parse_marker(bytes: &[u8]) -> Result<Marker> {
+pub(super) fn parse_marker(bytes: &[u8]) -> Result<Marker> {
     let key = Key::from(MARKER);
     let marker: Marker = decode(&key, bytes)?;
     if marker.layout_version == 0 {

@@ -22,8 +22,8 @@ use crate::reference::{self, InvalidReference, Pin, RepoRef, Staleness, repo_ref
 use crate::revision::{DocumentFrontmatter, EntryFrontmatter, FrontmatterError, Revision};
 use crate::state::{CheckpointError, Document, ProjectState, Rejection, ReplayError};
 use crate::store::{
-    AppendOutcome, Capabilities, CurrentViewChange, CurrentViewSupport, DocId, ENTRY_FORMAT, Entry,
-    ProjectId, RevId, Seq, Store, StoreError, StoreId, SweepReport,
+    AppendAtomicity, AppendOutcome, Batch, Capabilities, CurrentViewChange, CurrentViewSupport,
+    DocId, ENTRY_FORMAT, Entry, ProjectId, RevId, Seq, Store, StoreError, StoreId, SweepReport,
 };
 
 pub use moving::{Handover, MoveError};
@@ -119,6 +119,15 @@ impl From<ReplayError> for ProjectError {
 }
 
 pub type Result<T> = std::result::Result<T, ProjectError>;
+
+fn parse_revision<F>(doc: DocId, rev: RevId, bytes: &[u8]) -> Result<Revision<F>>
+where
+    F: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let damaged = |reason: String| ProjectError::DamagedRevision { doc, rev, reason };
+    let text = std::str::from_utf8(bytes).map_err(|error| damaged(error.to_string()))?;
+    Revision::parse(text).map_err(|error| damaged(error.to_string()))
+}
 
 /// Something that went wrong without undoing what was asked for.
 #[derive(Debug, thiserror::Error)]
@@ -503,13 +512,36 @@ impl Project {
                 envelope: checkout.envelope(&context.author, base, !revisions.is_empty()),
                 change,
             };
-            match self.store.append(&self.id, &entry, &revisions).await? {
+            let old_views = doc
+                .and_then(|doc| state.document(doc))
+                .map(view_files)
+                .unwrap_or_default();
+            // A Store that commits in one step gets the Current View in that step too.
+            let view = if self.commits_views() && !matches!(entry.change, Change::Erased { .. }) {
+                let mut next = state.clone();
+                next.apply(&entry)?;
+                match doc.and_then(|doc| next.document(doc)) {
+                    Some(document) => {
+                        let new = view_files(document);
+                        let written = revisions.first();
+                        self.view_changes(document, &old_views, &new, written)
+                            .await?
+                    }
+                    None => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let outcome = if view.is_empty() {
+                self.store.append(&self.id, &entry, &revisions).await?
+            } else {
+                self.store
+                    .append_with_view(&self.id, &entry, &revisions, &view)
+                    .await?
+            };
+            match outcome {
                 AppendOutcome::SeqTaken => continue,
                 AppendOutcome::Appended => {
-                    let old_views = doc
-                        .and_then(|doc| state.document(doc))
-                        .map(view_files)
-                        .unwrap_or_default();
                     state.apply(&entry)?;
                     let warnings = self.after_commit(&state, &entry, &old_views).await;
                     return Ok(Committed { entry, warnings });
@@ -810,6 +842,21 @@ impl Project {
         .await
     }
 
+    /// Announces many writes, which only count once [`publish`](Self::publish) succeeds.
+    /// `what` completes "<project>: ".
+    pub async fn hold_writes(&self, context: &WriteContext, what: &str) -> Result<()> {
+        let batch = Batch {
+            message: format!("{}: {what}", self.id),
+            author: (context.author.name.clone(), context.author.email.clone()),
+        };
+        Ok(self.store.hold_writes(batch).await?)
+    }
+
+    /// See [`Store::publish`]: after a failure, this Project has to be opened again.
+    pub async fn publish(&self) -> Result<()> {
+        Ok(self.store.publish().await?)
+    }
+
     /// Destroys the content of one Revision or Journal Entry (ADR 0008): commits the `erased`
     /// entry, then deletes the object and rewrites the Current View. Erasing what is already
     /// erased deletes again, which finishes an erasure that failed after its commit.
@@ -856,9 +903,15 @@ impl Project {
         }
     }
 
-    /// Removes what an erased Revision said from the Store.
+    /// Removes what an erased Revision said from the Store. The Current View goes first: a
+    /// Store that keeps history drops it along with the Revision, so nothing may still hold
+    /// the content by then.
     async fn destroy(&self, doc: DocId, rev: RevId) -> Result<()> {
-        self.store.erase_revision(&self.id, doc, rev).await?;
+        self.clear_views_of(doc, rev).await?;
+        Ok(self.store.erase_revision(&self.id, doc, rev).await?)
+    }
+
+    async fn clear_views_of(&self, doc: DocId, rev: RevId) -> Result<()> {
         if !self.writes_views() {
             return Ok(());
         }
@@ -1074,9 +1127,7 @@ impl Project {
             .revision(&self.id, doc, rev)
             .await?
             .ok_or(ProjectError::MissingRevision { doc, rev })?;
-        let damaged = |reason: String| ProjectError::DamagedRevision { doc, rev, reason };
-        let text = std::str::from_utf8(&bytes).map_err(|error| damaged(error.to_string()))?;
-        Revision::parse(text).map_err(|error| damaged(error.to_string()))
+        parse_revision(doc, rev, &bytes)
     }
 
     async fn document_file(&self, doc: DocId, rev: RevId) -> Result<Revision<DocumentFrontmatter>> {
@@ -1096,9 +1147,10 @@ impl Project {
         {
             warnings.push(Warning::Checkpoint(error));
         }
-        // An erasure rewrites its views itself, after deleting the content, and fails if it
+        // An erasure rewrites its views itself, before deleting the content, and fails if it
         // cannot.
         if self.writes_views()
+            && !self.commits_views()
             && !matches!(entry.change, Change::Erased { .. })
             && let Some(document) = entry.change.doc().and_then(|doc| state.document(doc))
             && let Err(error) = self
@@ -1121,6 +1173,14 @@ impl Project {
             .is_some_and(|c| c.current_view == CurrentViewSupport::ClientWrites)
     }
 
+    fn commits_views(&self) -> bool {
+        self.writes_views()
+            && self
+                .capabilities
+                .as_ref()
+                .is_some_and(|c| c.append_atomicity == AppendAtomicity::SingleStep)
+    }
+
     /// `old` is what the Document's views were before the change, `new` what they are now.
     async fn write_views(
         &self,
@@ -1128,6 +1188,18 @@ impl Project {
         old: &BTreeMap<String, RevId>,
         new: &BTreeMap<String, RevId>,
     ) -> Result<()> {
+        let changes = self.view_changes(document, old, new, None).await?;
+        Ok(self.store.write_current_view(&self.id, &changes).await?)
+    }
+
+    /// `written` is a Revision that is about to be committed, so the Store does not have it.
+    async fn view_changes(
+        &self,
+        document: &Document,
+        old: &BTreeMap<String, RevId>,
+        new: &BTreeMap<String, RevId>,
+        written: Option<&(DocId, RevId, Bytes)>,
+    ) -> Result<Vec<CurrentViewChange>> {
         let mut changes: Vec<CurrentViewChange> = old
             .keys()
             .filter(|path| !new.contains_key(*path))
@@ -1138,7 +1210,7 @@ impl Project {
         let puts: Vec<_> = new
             .iter()
             .filter(|(path, _)| document.kind != Kind::Journal || !old.contains_key(*path))
-            .map(|(path, rev)| self.view_file(document, path.clone(), *rev))
+            .map(|(path, rev)| self.view_file(document, path.clone(), *rev, written))
             .collect();
         let puts: Vec<(String, String)> = futures::stream::iter(puts)
             .buffered(CONCURRENT_READS)
@@ -1148,7 +1220,7 @@ impl Project {
             path,
             bytes: text.into(),
         }));
-        Ok(self.store.write_current_view(&self.id, &changes).await?)
+        Ok(changes)
     }
 
     /// Every file of the Current View as `state` has it: its path and its Markdown.
@@ -1163,7 +1235,7 @@ impl Project {
         }
         let files: Vec<_> = shown
             .into_iter()
-            .map(|(document, path, rev)| self.view_file(document, path, rev))
+            .map(|(document, path, rev)| self.view_file(document, path, rev, None))
             .collect();
         match futures::stream::iter(files)
             .buffered(CONCURRENT_READS)
@@ -1182,15 +1254,25 @@ impl Project {
         document: &Document,
         path: String,
         rev: RevId,
+        written: Option<&(DocId, RevId, Bytes)>,
     ) -> Result<(String, String)> {
+        let written = written
+            .filter(|(doc, of, _)| *doc == document.id && *of == rev)
+            .map(|(_, _, bytes)| bytes);
         let text = if document.kind == Kind::Journal {
-            self.revision_file::<EntryFrontmatter>(document.id, rev)
-                .await?
-                .to_markdown()?
+            match written {
+                Some(bytes) => parse_revision::<EntryFrontmatter>(document.id, rev, bytes)?,
+                None => self.revision_file(document.id, rev).await?,
+            }
+            .to_markdown()?
         } else {
+            let file = match written {
+                Some(bytes) => parse_revision(document.id, rev, bytes)?,
+                None => self.document_file(document.id, rev).await?,
+            };
             Revision {
                 frontmatter: document.frontmatter(),
-                body: self.document_file(document.id, rev).await?.body,
+                body: file.body,
             }
             .to_markdown()?
         };
@@ -1319,10 +1401,13 @@ fn statuses(
 ) -> std::result::Result<Vec<ReferenceStatus>, GitError> {
     let mut statuses: Vec<ReferenceStatus> = Vec::new();
     for found in references {
-        if statuses.iter().any(|status| status.path == found.path) {
+        let pin = reference::pin_of(pins, found);
+        if statuses
+            .iter()
+            .any(|status| status.path == found.path && status.pin.as_ref() == pin)
+        {
             continue;
         }
-        let pin = pins.iter().find(|pin| pin.path == found.path);
         statuses.push(ReferenceStatus {
             path: found.path.clone(),
             staleness: match pin {

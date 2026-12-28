@@ -1,6 +1,7 @@
 //! The Store: where a Project's memory lives. It speaks in Change Log terms, not objects
 //! (ADR 0007).
 
+mod git;
 mod object;
 mod presets;
 mod reauth;
@@ -15,6 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 
+pub use git::{GitBackend, GitLocation, default_mirrors};
 pub use object::{MARKER, ObjectBackend, folder_store_id};
 pub use presets::{Preset, PresetInput};
 pub use s3::{Addressing, S3Location, S3Settings, open_s3, s3_objects};
@@ -24,6 +26,15 @@ pub use types::{
     RemovedContent, Result, RevId, Seq, StoreError, StoreId, SweepReport,
 };
 pub use url::{folder_of, open_store};
+
+/// What many writes are for, for a Store that keeps a record of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    /// One line. Titles and Slugs stay out of it, since an erasure does not reach it.
+    pub message: String,
+    /// Name and email address.
+    pub author: (String, String),
+}
 
 /// A Store Backend. The commit rule (ADR 0006) is the caller's job: this trait only guarantees
 /// that at most one writer gets each sequence number.
@@ -51,6 +62,37 @@ pub trait Store: Debug + Send + Sync {
         entry: &Entry,
         revisions: &[(DocId, RevId, Bytes)],
     ) -> Result<AppendOutcome>;
+
+    /// [`append`](Self::append) along with what it does to the Current View. A Store that commits
+    /// in a single step does both in that step, so that nobody sees one without the other; only
+    /// those are asked to.
+    async fn append_with_view(
+        &self,
+        project: &ProjectId,
+        entry: &Entry,
+        revisions: &[(DocId, RevId, Bytes)],
+        view: &[CurrentViewChange],
+    ) -> Result<AppendOutcome> {
+        let outcome = self.append(project, entry, revisions).await?;
+        if outcome == AppendOutcome::Appended {
+            self.write_current_view(project, view).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Says that many writes follow, which a Store may hold back to publish them all at once,
+    /// as a git Store does in a single commit.
+    /// Until [`publish`](Self::publish) succeeds, only this value sees them.
+    async fn hold_writes(&self, _batch: Batch) -> Result<()> {
+        Ok(())
+    }
+
+    /// Publishes what was held back since [`hold_writes`](Self::hold_writes), all of it or
+    /// none, and stops holding. If it fails, what was held is dropped, so a Project that was
+    /// written to meanwhile has to be opened again.
+    async fn publish(&self) -> Result<()> {
+        Ok(())
+    }
 
     /// An entry written by a newer annals is [`StoreError::UnknownEntry`], never skipped.
     async fn entry(&self, project: &ProjectId, seq: Seq) -> Result<Option<Entry>>;

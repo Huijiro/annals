@@ -9,6 +9,7 @@ pub mod ops;
 pub mod project;
 pub mod reference;
 pub mod revision;
+pub mod secrets;
 pub mod skill;
 pub mod state;
 pub mod store;
